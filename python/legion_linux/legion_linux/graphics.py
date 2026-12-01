@@ -6,6 +6,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import time
@@ -307,6 +308,8 @@ class GraphicsMode:
             self._check_model()
             if not self.boot.enabled() or self.selected() != Mode.HYBRID:
                 raise RuntimeError("A live switch requires Hybrid and iGPU-only startup support.")
+            if not shutil.which("lsof"):
+                raise RuntimeError("Install lsof system-wide to check which processes have NVIDIA open.")
             self._schedule()
             notified = []
             try:

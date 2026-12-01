@@ -57,6 +57,9 @@ class GraphicsModeTest(unittest.TestCase):
         return gpu, audio
 
     def prepare_live_switch(self):
+        lsof = patch("legion_linux.graphics.shutil.which", return_value="/usr/bin/lsof")
+        lsof.start()
+        self.addCleanup(lsof.stop)
         self.write(self.legion / "igpumode", 0)
         unit = self.vendor_units / UNIT_NAME
         self.write(unit, "")
@@ -112,6 +115,16 @@ class GraphicsModeTest(unittest.TestCase):
                 self.graphics.switch_integrated_live()
         self.assertFalse(self.graphics.pending.exists())
         self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
+
+    def test_missing_lsof_leaves_the_desktop_and_firmware_alone(self):
+        gpu, _ = self.prepare_live_switch()
+        with patch("legion_linux.graphics.shutil.which", return_value=None), self.assertRaisesRegex(
+            RuntimeError, "lsof"
+        ):
+            self.graphics.switch_integrated_live()
+        self.assertEqual((gpu / "drm/card4/uevent").read_text(), "")
+        self.assertEqual(self.graphics.selected(), Mode.HYBRID)
+        self.assertFalse(self.graphics.pending.exists())
 
     def test_live_switch_keeps_an_active_nvidia_display_available(self):
         gpu, _ = self.prepare_live_switch()
