@@ -5,11 +5,22 @@ from enum import Enum
 import fcntl
 import os
 from pathlib import Path
+import re
+import shutil
+import stat
 import subprocess
 import time
 
 from legion_linux.legion import LEGION_SYS_BASEPATH
 from legion_linux.graphics_boot import BootSupportAction, GraphicsBoot
+
+
+class LiveSwitchBlocked(RuntimeError):
+    """The startup request is saved and firmware is still in Hybrid."""
+
+
+class LiveSwitchIncomplete(RuntimeError):
+    """Firmware changed and the startup request remains available for recovery."""
 
 
 class Mode(str, Enum):
@@ -105,13 +116,15 @@ class GraphicsMode:
             state = (
                 "attached" if display and all((device / "driver").is_symlink() for device in functions) else "partial"
             )
+        supported = self._supports_igpu_disconnect()
         return {
             "schema_version": 2,
+            "live_igpu_switch": supported,
             "selected_mode": self.selected().value,
             "pending_mode": Mode.IGPU_ONLY.value if self.pending.is_file() else None,
             "dgpu_state": state,
             "available_modes": [mode.value for mode in self.choices()],
-            "boot_support": self.boot.status(self._supports_igpu_disconnect()),
+            "boot_support": self.boot.status(supported),
         }
 
     def _supports_igpu_disconnect(self):
@@ -170,7 +183,7 @@ class GraphicsMode:
             )
         )
 
-    def _check_clients(self, gpu, audio):
+    def _client_nodes(self, gpu, audio):
         drm = [self.devices / "dri" / node.name for node in (gpu / "drm").glob("*") if "-" not in node.name]
         sound = [
             self.devices / "snd" / node.name
@@ -181,6 +194,12 @@ class GraphicsMode:
         nodes = sorted({node for node in [*nvidia, *drm, *sound] if node.is_char_device()})
         if not nodes:
             raise RuntimeError("Could not find NVIDIA device files to check.")
+        return nodes
+
+    def _check_clients(self, gpu, audio, expected=None):
+        nodes = self._client_nodes(gpu, audio)
+        if expected is not None and self._node_ids(nodes) != expected:
+            raise RuntimeError("NVIDIA device files changed during the switch. Try again.")
         try:
             result = subprocess.run(
                 ["lsof", "-nP", "-f", "--", *map(str, nodes)],
@@ -193,7 +212,7 @@ class GraphicsMode:
         except (FileNotFoundError, subprocess.TimeoutExpired) as error:
             raise RuntimeError("Could not inspect NVIDIA clients. Install lsof and run before sign-in.") from error
         if result.stdout.strip():
-            raise RuntimeError("Processes are using NVIDIA. Run the disconnect before the sign-in screen starts.")
+            raise RuntimeError("Close applications using NVIDIA graphics or audio.")
         # Older lsof versions return 1 with no output when no process matches.
         if result.returncode not in (0, 1) or result.stderr.strip():
             raise RuntimeError(f"Could not inspect NVIDIA clients. {result.stderr.strip()}")
@@ -210,7 +229,15 @@ class GraphicsMode:
             time.sleep(1)
         return self._nvidia_functions()
 
-    def _detach(self, select):
+    @staticmethod
+    def _node_ids(nodes):
+        identities = {}
+        for node in nodes:
+            info = node.stat()
+            identities[node] = (info.st_dev, info.st_ino, info.st_rdev)
+        return identities
+
+    def _detach(self, select, live_nodes=(), client_ids=None):
         self._check_model()
         for attempt in range(5):
             functions = self._wait_for_idle() if attempt == 0 else self._nvidia_functions()
@@ -221,7 +248,10 @@ class GraphicsMode:
             gpu, audio = self._check_attached(functions)
             if not self._asleep(gpu):
                 raise RuntimeError("NVIDIA must be in D3cold before requesting disconnection.")
-            self._check_clients(gpu, audio)
+            if live_nodes:
+                self._check_live_nodes(gpu, live_nodes)
+                self._check_display_outputs(gpu)
+            self._check_clients(gpu, audio, client_ids)
             if not self._asleep(gpu) or self.selected() != (Mode.HYBRID if select else Mode.IGPU_ONLY):
                 raise RuntimeError("Graphics state changed during the device check. Try again before sign-in.")
             if select:
@@ -232,6 +262,84 @@ class GraphicsMode:
             time.sleep(5)
         if self._nvidia_functions():
             raise RuntimeError("The firmware request did not disconnect NVIDIA.")
+
+    @staticmethod
+    def _drm_nodes(gpu):
+        nodes = sorted(node for node in (gpu / "drm").iterdir() if re.fullmatch(r"card\d+|renderD\d+", node.name))
+        if len(nodes) != 2 or not nodes[0].name.startswith("card") or not nodes[1].name.startswith("renderD"):
+            raise RuntimeError("Could not identify both NVIDIA display and render devices.")
+        return nodes
+
+    def _check_live_nodes(self, gpu, expected):
+        if self._drm_nodes(gpu) != expected:
+            raise RuntimeError("NVIDIA device identities changed.")
+        for node in expected:
+            info = (self.devices / "dri" / node.name).stat()
+            number = (node / "dev").read_text(encoding="ascii").strip()
+            if not stat.S_ISCHR(info.st_mode) or number != f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}":
+                raise RuntimeError("Could not verify the NVIDIA device files for client inspection.")
+
+    def _check_display_outputs(self, gpu):
+        # The desktop needs an enabled output on a different GPU during removal.
+        drm = self.sysfs / "class/drm"
+        outputs = drm.glob("card*-*/enabled")
+        other_enabled = False
+        for output in outputs:
+            value = output.read_text(encoding="ascii").strip()
+            if value not in ("enabled", "disabled"):
+                raise RuntimeError("Could not verify which GPU drives the display.")
+            if value == "enabled":
+                card = output.parent.name.split("-", 1)[0]
+                device = (drm / card / "device").resolve(strict=True)
+                if device == gpu.resolve():
+                    raise RuntimeError("Disconnect displays driven by NVIDIA and try again.")
+                if (device / "class").read_text(encoding="ascii").startswith("0x03"):
+                    other_enabled = True
+        if not other_enabled:
+            raise RuntimeError("An active display on another GPU is required for a live switch.")
+
+    def _schedule(self):
+        request = self.pending.with_suffix(".tmp")
+        request.write_text(f"{self._boot_id()}\n", encoding="ascii")
+        request.replace(self.pending)
+
+    def switch_integrated_live(self):
+        with self._lock_request():
+            self._check_model()
+            if not self.boot.enabled() or self.selected() != Mode.HYBRID:
+                raise RuntimeError("A live switch requires Hybrid and iGPU-only startup support.")
+            if not shutil.which("lsof"):
+                raise RuntimeError("Install lsof system-wide to check which processes have NVIDIA open.")
+            self._schedule()
+            notified = []
+            try:
+                gpu, audio = self._check_attached(self._nvidia_functions())
+                client_ids = self._node_ids(self._client_nodes(gpu, audio))
+                self._check_display_outputs(gpu)
+                nodes = self._drm_nodes(gpu)
+                self._check_live_nodes(gpu, nodes)
+                for node in nodes:
+                    notified.append(node)
+                    (node / "uevent").write_text("remove\n", encoding="ascii")
+                # Give the desktop time to process both notifications.
+                time.sleep(1)
+                self._detach(select=True, live_nodes=nodes, client_ids=client_ids)
+            except (OSError, RuntimeError, ValueError) as error:
+                if self.selected() == Mode.HYBRID:
+                    restore_errors = []
+                    for node in reversed(notified):
+                        try:
+                            (node / "uevent").write_text("add\n", encoding="ascii")
+                        except OSError as restore_error:
+                            restore_errors.append(str(restore_error))
+                    if restore_errors:
+                        raise LiveSwitchIncomplete(
+                            "Could not restore desktop devices: " + ", ".join(restore_errors)
+                        ) from error
+                    raise LiveSwitchBlocked(str(error)) from error
+                raise LiveSwitchIncomplete(str(error)) from error
+            self.pending.unlink()
+            return "NVIDIA graphics and audio are disconnected."
 
     def apply(self):
         with self._lock_request():
@@ -260,9 +368,7 @@ class GraphicsMode:
                 self._check_model()
                 if selected not in (Mode.HYBRID, Mode.IGPU_ONLY):
                     raise RuntimeError("Select Hybrid and restart before switching to iGPU-only.")
-                request = self.pending.with_suffix(".tmp")
-                request.write_text(f"{self._boot_id()}\n", encoding="ascii")
-                request.replace(self.pending)
+                self._schedule()
                 return "iGPU-only is scheduled. Restart to disconnect NVIDIA before sign-in."
             result = self._set_hybrid_or_discrete(mode, selected)
             if self.pending.is_file():

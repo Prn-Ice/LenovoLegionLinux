@@ -80,29 +80,10 @@ subcommands:
                         Write fan curve from hardware to file
 ```
 
-## Creating and Setting your own Fan Curve with Script
-
-Just run the script to set the fan curve. It is in the folder `LenovoLegionLinux`.
-
-```bash
-# Go to folder LenovoLegionLinux and run it. It should output "Writing fancurve successful!" if it finishes successful
-sudo ./setmyfancurve.sh
-# And check new fan curve
-sudo cat /sys/kernel/debug/legion/fancurve
-```
-
-Open the file `setmyfancurve.sh` and edit it to adapt the values in the script to create your own fan curve. Follow the description in the file.
-
-Unexpected output:
-
-- `bash: ./setmyfancurve.sh: Permission denied`: You have to make the script executable with `chmod +x ./setmyfancurve` first
-- script does not end with "fancurve set": maybe path to hwmon changed; Please report this
-
 Note:
 
-- **If you want to reset your fan curve, just toggle with Ctrl+Q or Fn+Q the power mode or restart and everything is gone.**
-- Currently, the hardware resets the fan curve randomly or if you change power mode, suspend, or restart. Just run the script again.
-- You might want to create different scripts for different usages. Just copy it and adapt the values.
+- **If you want to reset your fan curve, just toggle the power mode with Ctrl+Q or Fn+Q, or restart, and the firmware defaults are restored.**
+- The hardware resets the fan curve when you change power mode, suspend, or restart. Re-apply it via the GUI/CLI (or enable `legiond` to apply presets automatically).
 
 ## Change power mode from software
 
@@ -188,7 +169,16 @@ switch, and whether NVIDIA is still attached.
 for Discrete Graphics. Changes to the built-in display routing take effect
 after a restart.
 
-On the Legion Slim 7 16APH8 (82Y4), run
+On the Legion Slim 7 16APH8 (82Y4) with startup support installed, run
+`sudo legion_cli graphics-mode switch-integrated-live` from Hybrid to try the
+switch in your current session. The command finds NVIDIA’s display and render
+devices and asks the desktop to release them. It checks active displays, open
+NVIDIA graphics and audio handles, and GPU sleep state before asking firmware
+to disconnect NVIDIA. If an app still has the GPU open, close the app and retry,
+or restart to let the startup unit finish before sign-in. A blocked attempt
+announces the devices to the desktop again while firmware remains in Hybrid.
+
+To schedule the switch for restart directly, run
 `sudo legion_cli graphics-mode set hybrid-igpu-only` from your desktop, then
 restart. The CLI saves the request. The startup unit applies it before sign-in.
 Run `sudo legion_cli graphics-mode set hybrid` to cancel a pending switch.

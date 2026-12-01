@@ -8,6 +8,7 @@ except ImportError:
 import argparse
 import json
 import logging
+import signal
 import subprocess
 import sys
 import os
@@ -16,7 +17,7 @@ import os
 # pylint: disable=wrong-import-position
 sys.path.insert(0, os.path.dirname(__file__) + "/..")
 import legion_linux.legion
-from legion_linux.graphics import GraphicsMode, Mode
+from legion_linux.graphics import GraphicsMode, LiveSwitchBlocked, LiveSwitchIncomplete, Mode
 from legion_linux.graphics_boot import BootSupportAction
 from legion_linux.legion import LegionModelFacade
 
@@ -454,21 +455,36 @@ def graphics_mode(args):
     try:
         if args.graphics_action == "boot-support":
             graphics.configure_boot_support(BootSupportAction(args.boot_action))
-            return EXIT_OK
-        if not graphics.choices():
+        elif not graphics.choices():
             if args.graphics_action == "apply":
                 return EXIT_OK
             print("The firmware does not expose graphics modes.", file=sys.stderr)
             return EXIT_FEATURE_UNAVAILABLE
-        if args.graphics_action == "choices":
+        elif args.graphics_action == "choices":
             print("\n".join(mode.value for mode in graphics.choices()))
         elif args.graphics_action == "status":
             print(json.dumps(graphics.status()))
+        elif args.graphics_action == "switch-integrated-live":
+            # The control helper sends SIGTERM when its session ends.
+            def cancel_switch(_signum, _frame):
+                raise InterruptedError("The live graphics switch was canceled.")
+
+            previous = signal.signal(signal.SIGTERM, cancel_switch)
+            try:
+                print(graphics.switch_integrated_live())
+            finally:
+                signal.signal(signal.SIGTERM, previous)
         elif args.graphics_action == "set":
             message = graphics.set(Mode(args.mode))
             print(json.dumps(graphics.status()) if args.json else message)
         else:
             print(graphics.apply())
+    except LiveSwitchIncomplete as error:
+        print(f"Integrated graphics is scheduled. Restart to finish the switch. {error}", file=sys.stderr)
+        return 3
+    except LiveSwitchBlocked as error:
+        print(f"Live switch blocked: {error} Integrated graphics is scheduled for restart.", file=sys.stderr)
+        return 2
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Graphics mode: {error}", file=sys.stderr)
         return 1
@@ -484,6 +500,7 @@ def add_graphics_commands(subcommands):
     mode = actions.add_parser("set", help="Select a graphics mode")
     mode.add_argument("mode", choices=[Mode.HYBRID.value, Mode.IGPU_ONLY.value, Mode.DISCRETE.value])
     mode.add_argument("--json", action="store_true", help="Show JSON output")
+    actions.add_parser("switch-integrated-live", help="Ask the desktop to release NVIDIA and try iGPU-only now")
     actions.add_parser("apply", help="Apply iGPU-only at startup before sign-in")
     boot = actions.add_parser("boot-support", help="Manage iGPU-only startup setup")
     boot.add_argument("boot_action", choices=[action.value for action in BootSupportAction])
