@@ -1308,7 +1308,7 @@ static const struct model_config model_m1cn = {
 	.ramio_physical_start = 0xFE0B0400,
 	.ramio_size = 0x600,
 	/* M1CN48WW Fan_Set_Table takes one shared table of levels 1..10.
-	 * Writes require allow_unvalidated_fancurve pending hardware testing.
+	 * Writes require the experimental allow_unvalidated_fancurve option.
 	 */
 	.wmi_fancurve_speed_only = true,
 	.fancurve_write_unvalidated = true

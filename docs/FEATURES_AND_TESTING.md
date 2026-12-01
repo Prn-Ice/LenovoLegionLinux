@@ -119,8 +119,15 @@ when the maximum field is zero. A missing table gives a read error.
 The M1CN48WW firmware's `Fan_Set_Table` uses the first payload byte to select
 the RPM and temperature tables. The driver reads the live thermal mode and
 sends `0xff` for Custom. It permits a fan-table write on AC in Custom mode
-with `allow_unvalidated_fancurve=1`. The firmware package confirms the payload
-format. A write, fan response, and restore still need hardware verification.
+with `allow_unvalidated_fancurve=1`.
+
+On December 1, 2026, an 82Y4 with M1CN48WW ran driver `f8317dc` on Linux
+7.3.5. On AC, we selected Custom through `powermode` and raised point 1 from
+level 1 to 2 (hwmon PWM 25 to 51). All ten points read back as requested.
+Both fans settled at 1800 and 1500 RPM with the CPU and GPU at 45–46 °C.
+After restoring level 1, all ten points matched the saved table and both
+fans reported 0 RPM at the same temperatures. We reloaded the normal driver
+and confirmed that Performance mode and the saved table were restored.
 
 Enable the [startup unit](usage.md#graphics-modes) and select iGPU-only with
 `legion_cli` from the desktop. Check that `graphics-mode status` reports
