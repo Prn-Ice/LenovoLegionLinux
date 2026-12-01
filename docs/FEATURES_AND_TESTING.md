@@ -116,6 +116,12 @@ Each line gives one fan's maximum RPM for the active power mode. The driver
 uses the maximum from that fan's firmware table, or its highest speed step
 when the maximum field is zero. A missing table gives a read error.
 
+The M1CN48WW firmware's `Fan_Set_Table` uses the first payload byte to select
+the RPM and temperature tables. The driver reads the live thermal mode and
+sends `0xff` for Custom. It permits a fan-table write on AC in Custom mode
+with `allow_unvalidated_fancurve=1`. The firmware package confirms the payload
+format. A write, fan response, and restore still need hardware verification.
+
 Enable the [startup unit](usage.md#graphics-modes) and select iGPU-only with
 `legion_cli` from the desktop. Check that `graphics-mode status` reports
 `pending_mode` as `hybrid-igpu-only`. Restart. Check that `selected_mode` is
