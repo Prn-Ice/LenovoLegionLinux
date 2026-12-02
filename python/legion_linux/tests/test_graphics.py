@@ -87,8 +87,17 @@ class GraphicsModeTest(unittest.TestCase):
         (outputs / connector.name).symlink_to(connector)
         return gpu, audio
 
-    def test_desktop_release_then_retry_switches_and_clears_startup_request(self):
+    def test_retry_with_startup_support(self):
+        self.check_live_retry(startup=True)
+
+    def test_retry_without_startup_support(self):
+        self.check_live_retry(startup=False)
+
+    def check_live_retry(self, startup):
         gpu, audio = self.prepare_live_switch()
+        if not startup:
+            (self.vendor_units / "display-manager.service.wants" / UNIT_NAME).unlink()
+            self.write(self.graphics.pending, "old-boot")
         events = [gpu / "drm" / name / "uevent" for name in ("card4", "renderD133")]
         actual_write = self.graphics._write
 
@@ -106,15 +115,31 @@ class GraphicsModeTest(unittest.TestCase):
                 redirect_stderr(StringIO()) as output,
             ):
                 self.assertEqual(legion_cli.main(), 2)
-                self.assertIn("scheduled for restart", output.getvalue())
+                self.assertEqual("scheduled for restart" in output.getvalue(), startup)
             self.assertEqual(self.graphics.selected(), Mode.HYBRID)
-            self.assertTrue(self.graphics.pending.exists())
+            self.assertEqual(self.graphics.pending.exists(), startup)
             self.assertEqual([event.read_text().strip() for event in events], ["add", "add"])
             inspect.return_value = CompletedProcess([], 1, "", "")
             with patch.object(self.graphics, "_write", side_effect=disconnect):
                 self.graphics.switch_integrated_live()
         self.assertFalse(self.graphics.pending.exists())
         self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
+
+    def test_live_helper_lsof_does_not_imply_boot_can_inspect_clients(self):
+        self.prepare_live_switch()
+
+        def find_lsof(_name, path=None):
+            return "/nix/store/packaged/bin/lsof" if path is None else None
+
+        with (
+            patch("legion_linux.graphics.shutil.which", side_effect=find_lsof),
+            patch("legion_linux.graphics.time.sleep"),
+            patch.object(self.graphics, "_check_clients", side_effect=RuntimeError("NVIDIA is in use")),
+            self.assertRaises(LiveSwitchBlocked) as failure,
+        ):
+            self.graphics.switch_integrated_live()
+        self.assertNotIn("scheduled", str(failure.exception))
+        self.assertFalse(self.graphics.pending.exists())
 
     def test_missing_lsof_leaves_the_desktop_and_firmware_alone(self):
         gpu, _ = self.prepare_live_switch()

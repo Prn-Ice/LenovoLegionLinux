@@ -12,15 +12,15 @@ import subprocess
 import time
 
 from legion_linux.legion import LEGION_SYS_BASEPATH
-from legion_linux.graphics_boot import BootSupportAction, GraphicsBoot
+from legion_linux.graphics_boot import BOOT_PATH, BootSupportAction, GraphicsBoot
 
 
 class LiveSwitchBlocked(RuntimeError):
-    """The startup request is saved and firmware is still in Hybrid."""
+    """The desktop release stopped while firmware was still in Hybrid."""
 
 
 class LiveSwitchIncomplete(RuntimeError):
-    """Firmware changed and the startup request remains available for recovery."""
+    """Firmware or desktop device recovery needs attention."""
 
 
 class Mode(str, Enum):
@@ -120,6 +120,7 @@ class GraphicsMode:
         return {
             "schema_version": 2,
             "live_igpu_switch": supported,
+            "live_igpu_without_boot": supported,
             "selected_mode": self.selected().value,
             "pending_mode": Mode.IGPU_ONLY.value if self.pending.is_file() else None,
             "dgpu_state": state,
@@ -306,11 +307,16 @@ class GraphicsMode:
     def switch_integrated_live(self):
         with self._lock_request():
             self._check_model()
-            if not self.boot.enabled() or self.selected() != Mode.HYBRID:
-                raise RuntimeError("A live switch requires Hybrid and iGPU-only startup support.")
+            if self.selected() != Mode.HYBRID:
+                raise RuntimeError("Select Hybrid before trying a live switch.")
             if not shutil.which("lsof"):
                 raise RuntimeError("Install lsof system-wide to check which processes have NVIDIA open.")
-            self._schedule()
+            fallback = self.boot.enabled() and shutil.which("lsof", path=BOOT_PATH)
+            if fallback:
+                self._schedule()
+            else:
+                self.pending.unlink(missing_ok=True)
+            recovery = " Integrated graphics is scheduled for restart." if fallback else ""
             notified = []
             try:
                 gpu, audio = self._check_attached(self._nvidia_functions())
@@ -334,11 +340,11 @@ class GraphicsMode:
                             restore_errors.append(str(restore_error))
                     if restore_errors:
                         raise LiveSwitchIncomplete(
-                            "Could not restore desktop devices: " + ", ".join(restore_errors)
+                            "Could not restore desktop devices: " + ", ".join(restore_errors) + recovery
                         ) from error
-                    raise LiveSwitchBlocked(str(error)) from error
-                raise LiveSwitchIncomplete(str(error)) from error
-            self.pending.unlink()
+                    raise LiveSwitchBlocked(f"{error} Try again after releasing NVIDIA.{recovery}") from error
+                raise LiveSwitchIncomplete(f"{error}{recovery}") from error
+            self.pending.unlink(missing_ok=True)
             return "NVIDIA graphics and audio are disconnected."
 
     def apply(self):
