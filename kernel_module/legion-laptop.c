@@ -1307,11 +1307,8 @@ static const struct model_config model_m1cn = {
 	.acpi_check_dev = false,
 	.ramio_physical_start = 0xFE0B0400,
 	.ramio_size = 0x600,
-	/* Same EC and Fan_Set_Table as model_m0cn and model_lpcn, whose
-	 * tables take levels 1..10 (FAN_SPEED_UNIT_LEVEL) and only speed1.
-	 * No M1CN table dump exists yet, so the unit is inferred from the
-	 * twin and writes need allow_unvalidated_fancurve until a level
-	 * write is validated on M1CN hardware.
+	/* M1CN48WW Fan_Set_Table takes one shared table of levels 1..10.
+	 * Writes require the experimental allow_unvalidated_fancurve option.
 	 */
 	.wmi_fancurve_speed_only = true,
 	.fancurve_write_unvalidated = true
@@ -6849,15 +6846,21 @@ static void fantable_refresh(struct legion_private *priv, int powermode)
 static int sync_powermode_locked(struct legion_private *priv);
 static int wmi_fancurve_mode(struct legion_private *priv);
 
+static bool m1cn48ww_fan_table(const struct model_config *conf)
+{
+	return conf == &model_m1cn && dmi_match(DMI_PRODUCT_NAME, "82Y4") &&
+	       dmi_match(DMI_BIOS_VERSION, "M1CN48WW");
+}
+
 /*
  * SFAN firmware that selects the RPM ladder from the payload mode byte and
- * drops writes in extreme mode (GZ44 == 7): the mode byte and the RPM
- * calibration must both follow the live thermal mode.
+ * handles extreme mode separately: the payload and RPM calibration both
+ * follow the live thermal mode.
  */
 static bool wmi_sfan_uses_thermal_mode(const struct model_config *conf)
 {
 	return conf == &model_t2cn || conf == &model_nscn_83fd ||
-	       conf == &model_r8cn;
+	       conf == &model_r8cn || m1cn48ww_fan_table(conf);
 }
 
 /*
@@ -7024,6 +7027,14 @@ static ssize_t wmi_write_fancurve_custom(struct legion_private *priv,
 	err = wmi_fancurve_mode(priv);
 	if (err < 0)
 		return err;
+	if (m1cn48ww_fan_table(model)) {
+		if (ec_readonly)
+			return -EPERM;
+		/* SFAN uses 0xff to select the Custom RPM and temperature tables. */
+		if (err != LEGION_WMI_POWERMODE_CUSTOM ||
+		    power_supply_is_system_supplied() <= 0)
+			return -EOPNOTSUPP;
+	}
 	buffer[0] = err;
 	for (point = 0; point < MAXFANCURVESIZE; point++)
 		speeds[point] = fancurve->points[point].speed1;

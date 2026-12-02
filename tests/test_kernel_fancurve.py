@@ -139,6 +139,11 @@ static ssize_t wmi_read_fancurve_custom(struct legion_private *priv, struct fanc
 }
 static int power_mode, power_error, power_reads, smartfan_reads, thermal_reads, wmi_calls;
 static unsigned long thermal_mode;
+enum { DMI_PRODUCT_NAME, DMI_BIOS_VERSION };
+static const char *dmi_fields[] = { "", "" };
+static bool dmi_match(int field, const char *value) { return strcmp(dmi_fields[field], value) == 0; }
+static int ac_supply;
+static int power_supply_is_system_supplied(void) { return ac_supply; }
 static u8 last_payload[0x40];
 static struct wmi_fantable_row firmware_rows[4];
 static int failed_row = -1;
@@ -205,6 +210,7 @@ static void ecram_write(struct ecram *ram, u16 offset, u8 value) {
             "fancurve_write_allowed",
             "fantable_row_to_ladder",
             "fancurve_level_table_sanitize",
+            "m1cn48ww_fan_table",
             "wmi_sfan_uses_thermal_mode",
             "wmi_read_powermode",
             "read_fan_control_mode",
@@ -1083,6 +1089,40 @@ int main(void) {
         power_mode = LEGION_WMI_POWERMODE_CUSTOM;
         assert(wmi_write_fancurve_custom(&priv, &lycn_req) == 0);
         assert(wmi_calls == calls_before + 1 && last_payload[0] == LEGION_WMI_POWERMODE_CUSTOM);
+    }
+    {
+        struct legion_private m1cn = { .conf = &model_m1cn };
+        int calls = wmi_calls;
+
+        dmi_fields[DMI_PRODUCT_NAME] = "82Y4";
+        dmi_fields[DMI_BIOS_VERSION] = "M1CN49WW";
+        assert(!wmi_sfan_uses_thermal_mode(m1cn.conf));
+        dmi_fields[DMI_BIOS_VERSION] = "M1CN48WW";
+        assert(wmi_sfan_uses_thermal_mode(m1cn.conf));
+        assert(fancurve_write_allowed(m1cn.conf) == -EPERM);
+
+        power_mode = LEGION_WMI_POWERMODE_CUSTOM;
+        thermal_mode = LEGION_WMI_POWERMODE_BALANCED;
+        ac_supply = 1;
+        assert(wmi_fancurve_mode(&m1cn) == LEGION_WMI_POWERMODE_BALANCED);
+        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EOPNOTSUPP);
+        assert(wmi_calls == calls);
+
+        thermal_mode = LEGION_WMI_POWERMODE_CUSTOM;
+        ac_supply = 0;
+        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EOPNOTSUPP);
+        ac_supply = -ENODEV;
+        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EOPNOTSUPP);
+        ac_supply = 1;
+        ec_readonly = true;
+        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EPERM);
+        assert(wmi_calls == calls);
+        ec_readonly = false;
+        assert(wmi_write_fancurve_custom(&m1cn, &requested) == 0);
+        assert(wmi_calls == calls + 1 && last_payload[0] == 0xff);
+
+        dmi_fields[DMI_PRODUCT_NAME] = "82Y3";
+        assert(!wmi_sfan_uses_thermal_mode(m1cn.conf));
     }
     printf("PASS: %zu point-attribute cases, unit gates and guarded EC controls\n", cases);
     return 0;
