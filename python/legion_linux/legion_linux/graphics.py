@@ -190,7 +190,12 @@ class GraphicsMode:
             for node in (self.sysfs / "class/sound").glob("*")
             if audio.resolve() in node.resolve().parents
         ]
-        nvidia = [*self.devices.glob("nvidia*"), *(self.devices / "nvidia-caps").glob("*")]
+        nvidia = []
+        for entry in self.devices.glob("nvidia*"):
+            if entry.is_dir():
+                nvidia.extend(entry.iterdir())
+            else:
+                nvidia.append(entry)
         nodes = sorted({node for node in [*nvidia, *drm, *sound] if node.is_char_device()})
         if not nodes:
             raise RuntimeError("Could not find NVIDIA device files to check.")
@@ -202,7 +207,7 @@ class GraphicsMode:
             raise RuntimeError("NVIDIA device files changed during the switch. Try again.")
         try:
             result = subprocess.run(
-                ["lsof", "-nP", "-f", "--", *map(str, nodes)],
+                ["lsof", "-nP", "+c", "0", "-f", "--", *map(str, nodes)],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -212,7 +217,11 @@ class GraphicsMode:
         except (FileNotFoundError, subprocess.TimeoutExpired) as error:
             raise RuntimeError("Could not inspect NVIDIA clients. Install lsof and run before sign-in.") from error
         if result.stdout.strip():
-            raise RuntimeError("Close applications using NVIDIA graphics or audio.")
+            lines = result.stdout.strip().splitlines()
+            holders = "\n".join(lines[:17])
+            if len(lines) > 17:
+                holders += f"\n{len(lines) - 17} more open handles."
+            raise RuntimeError(f"NVIDIA device files are still open.\n{holders}")
         # Older lsof versions return 1 with no output when no process matches.
         if result.returncode not in (0, 1) or result.stderr.strip():
             raise RuntimeError(f"Could not inspect NVIDIA clients. {result.stderr.strip()}")
@@ -246,13 +255,13 @@ class GraphicsMode:
                     raise RuntimeError("NVIDIA must be present to select iGPU-only from hybrid mode.")
                 return
             gpu, audio = self._check_attached(functions)
-            if not self._asleep(gpu):
-                raise RuntimeError("NVIDIA must be in D3cold before requesting disconnection.")
             if live_nodes:
                 self._check_live_nodes(gpu, live_nodes)
                 self._check_display_outputs(gpu)
             self._check_clients(gpu, audio, client_ids)
-            if not self._asleep(gpu) or self.selected() != (Mode.HYBRID if select else Mode.IGPU_ONLY):
+            if not self._asleep(gpu):
+                raise RuntimeError("NVIDIA must be in D3cold before requesting disconnection.")
+            if self.selected() != (Mode.HYBRID if select else Mode.IGPU_ONLY):
                 raise RuntimeError("Graphics state changed during the device check. Try again before sign-in.")
             if select:
                 self._write("igpumode", 1)
@@ -323,25 +332,30 @@ class GraphicsMode:
                 self._check_display_outputs(gpu)
                 nodes = self._drm_nodes(gpu)
                 self._check_live_nodes(gpu, nodes)
-                for node in nodes:
-                    notified.append(node)
+                devices = [(node, "add") for node in nodes]
+                # ALSA announces a ready card with a change event after its controls exist.
+                devices.extend(
+                    (card, "change") for card in (audio / "sound").glob("card*") if re.fullmatch(r"card\d+", card.name)
+                )
+                for node, restore_action in devices:
                     (node / "uevent").write_text("remove\n", encoding="ascii")
-                # Give the desktop time to process both notifications.
+                    notified.append((node, restore_action))
+                # Give display and audio services time to release their handles.
                 time.sleep(1)
                 self._detach(select=True, live_nodes=nodes, client_ids=client_ids)
             except (OSError, RuntimeError, ValueError) as error:
                 if self.selected() == Mode.HYBRID:
                     restore_errors = []
-                    for node in reversed(notified):
+                    for node, restore_action in reversed(notified):
                         try:
-                            (node / "uevent").write_text("add\n", encoding="ascii")
+                            (node / "uevent").write_text(f"{restore_action}\n", encoding="ascii")
                         except OSError as restore_error:
                             restore_errors.append(str(restore_error))
                     if restore_errors:
                         raise LiveSwitchIncomplete(
                             "Could not restore desktop devices: " + ", ".join(restore_errors) + recovery
                         ) from error
-                    raise LiveSwitchBlocked(f"{error} Try again after releasing NVIDIA.{recovery}") from error
+                    raise LiveSwitchBlocked(f"{error}\nTry again after releasing NVIDIA.{recovery}") from error
                 raise LiveSwitchIncomplete(f"{error}{recovery}") from error
             self.pending.unlink(missing_ok=True)
             return "NVIDIA graphics and audio are disconnected."
