@@ -120,7 +120,6 @@ class GraphicsMode:
         return {
             "schema_version": 2,
             "live_igpu_switch": supported,
-            "live_igpu_without_boot": supported,
             "selected_mode": self.selected().value,
             "pending_mode": Mode.IGPU_ONLY.value if self.pending.is_file() else None,
             "dgpu_state": state,
