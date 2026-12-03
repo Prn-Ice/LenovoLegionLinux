@@ -118,8 +118,11 @@ when the maximum field is zero. A missing table gives a read error.
 
 The M1CN48WW firmware's `Fan_Set_Table` uses the first payload byte to select
 the RPM and temperature tables. The driver reads the live thermal mode and
-sends `0xff` for Custom. It permits a fan-table write on AC in Custom mode
-with `allow_unvalidated_fancurve=1`.
+sends `0xff` for Custom. Fan-table writes require AC and live Custom mode on
+82Y4 with M1CN48WW. Userspace can read `fancurve_write_status` under the Legion
+platform device. It reports `supported`, `requires-ac`, `requires-custom`, or
+`read-only` for this combination. Other combinations report `unsupported`
+through this attribute and retain their existing write rules.
 
 On December 1, 2026, an 82Y4 with M1CN48WW ran driver `f8317dc` on Linux
 7.3.5. On AC, we selected Custom through `powermode` and raised point 1 from

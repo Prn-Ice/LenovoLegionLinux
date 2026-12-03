@@ -1307,9 +1307,7 @@ static const struct model_config model_m1cn = {
 	.acpi_check_dev = false,
 	.ramio_physical_start = 0xFE0B0400,
 	.ramio_size = 0x600,
-	/* M1CN48WW Fan_Set_Table takes one shared table of levels 1..10.
-	 * Writes require the experimental allow_unvalidated_fancurve option.
-	 */
+	/* M1CN48WW Fan_Set_Table takes one shared table of levels 1..10. */
 	.wmi_fancurve_speed_only = true,
 	.fancurve_write_unvalidated = true
 };
@@ -6556,9 +6554,16 @@ wmi_fancurve_speed_unit(const struct model_config *model)
 }
 
 /* See model_config.fancurve_write_unvalidated. */
+static bool m1cn48ww_fan_table(const struct model_config *conf)
+{
+	return conf == &model_m1cn && dmi_match(DMI_PRODUCT_NAME, "82Y4") &&
+	       dmi_match(DMI_BIOS_VERSION, "M1CN48WW");
+}
+
 static int fancurve_write_allowed(const struct model_config *model)
 {
-	if (!model->fancurve_write_unvalidated || allow_unvalidated_fancurve)
+	if (!model->fancurve_write_unvalidated || allow_unvalidated_fancurve ||
+	    m1cn48ww_fan_table(model))
 		return 0;
 
 	pr_warn_once(
@@ -6846,12 +6851,6 @@ static void fantable_refresh(struct legion_private *priv, int powermode)
 static int sync_powermode_locked(struct legion_private *priv);
 static int wmi_fancurve_mode(struct legion_private *priv);
 
-static bool m1cn48ww_fan_table(const struct model_config *conf)
-{
-	return conf == &model_m1cn && dmi_match(DMI_PRODUCT_NAME, "82Y4") &&
-	       dmi_match(DMI_BIOS_VERSION, "M1CN48WW");
-}
-
 /*
  * SFAN firmware that selects the RPM ladder from the payload mode byte and
  * handles extreme mode separately: the payload and RPM calibration both
@@ -6998,6 +6997,17 @@ static int wmi_fancurve_mode(struct legion_private *priv)
 	}
 }
 
+static int m1cn48ww_fan_write_allowed(int mode)
+{
+	if (ec_readonly)
+		return -EPERM;
+	if (power_supply_is_system_supplied() <= 0)
+		return -ENOLINK;
+	if (mode != LEGION_WMI_POWERMODE_CUSTOM)
+		return -EOPNOTSUPP;
+	return 0;
+}
+
 static ssize_t wmi_write_fancurve_custom(struct legion_private *priv,
 					 const struct fancurve *fancurve)
 {
@@ -7027,15 +7037,12 @@ static ssize_t wmi_write_fancurve_custom(struct legion_private *priv,
 	err = wmi_fancurve_mode(priv);
 	if (err < 0)
 		return err;
-	if (m1cn48ww_fan_table(model)) {
-		if (ec_readonly)
-			return -EPERM;
-		/* SFAN uses 0xff to select the Custom RPM and temperature tables. */
-		if (err != LEGION_WMI_POWERMODE_CUSTOM ||
-		    power_supply_is_system_supplied() <= 0)
-			return -EOPNOTSUPP;
-	}
 	buffer[0] = err;
+	if (m1cn48ww_fan_table(model)) {
+		err = m1cn48ww_fan_write_allowed(buffer[0]);
+		if (err)
+			return err;
+	}
 	for (point = 0; point < MAXFANCURVESIZE; point++)
 		speeds[point] = fancurve->points[point].speed1;
 	if (fancurve->fan_speed_unit == FAN_SPEED_UNIT_LEVEL)
@@ -10318,8 +10325,41 @@ static ssize_t fancurve_speed_unit_show(struct device *dev,
 
 static DEVICE_ATTR_RO(fancurve_speed_unit);
 
+static ssize_t fancurve_write_status_show(struct device *dev,
+					  struct device_attribute *attr,
+					  char *buf)
+{
+	struct legion_private *priv = dev_get_drvdata(dev);
+	int mode, err;
+
+	if (!m1cn48ww_fan_table(priv->conf))
+		return sysfs_emit(buf, "unsupported\n");
+
+	mutex_lock(&priv->fancurve_mutex);
+	err = read_fan_control_mode(priv, &mode);
+	mutex_unlock(&priv->fancurve_mutex);
+	if (err)
+		return err;
+
+	switch (m1cn48ww_fan_write_allowed(mode)) {
+	case -EPERM:
+		return sysfs_emit(buf, "read-only\n");
+	case -ENOLINK:
+		return sysfs_emit(buf, "requires-ac\n");
+	case -EOPNOTSUPP:
+		return sysfs_emit(buf, "requires-custom\n");
+	case 0:
+		return sysfs_emit(buf, "supported\n");
+	default:
+		return -EIO;
+	}
+}
+
+static DEVICE_ATTR_RO(fancurve_write_status);
+
 static struct attribute *legion_sysfs_attributes[] = {
 	&dev_attr_fancurve_speed_unit.attr,
+	&dev_attr_fancurve_write_status.attr,
 	&dev_attr_fan1_level_rpm_table.attr,
 	&dev_attr_fan2_level_rpm_table.attr,
 	&dev_attr_cpu_longterm_powerlimit_defaults.attr,
