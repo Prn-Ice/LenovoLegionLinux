@@ -480,10 +480,10 @@ def graphics_mode(args):
         else:
             print(graphics.apply())
     except LiveSwitchIncomplete as error:
-        print(f"Integrated graphics is scheduled. Restart to finish the switch. {error}", file=sys.stderr)
+        print(f"Live graphics switch incomplete. {error}", file=sys.stderr)
         return 3
     except LiveSwitchBlocked as error:
-        print(f"Live switch blocked: {error} Integrated graphics is scheduled for restart.", file=sys.stderr)
+        print(f"Live switch blocked: {error}", file=sys.stderr)
         return 2
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Graphics mode: {error}", file=sys.stderr)
