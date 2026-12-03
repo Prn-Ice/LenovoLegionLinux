@@ -75,6 +75,15 @@ class GraphicsModeTest(unittest.TestCase):
             number = device.stat().st_rdev
             self.write(gpu / "drm" / name / "dev", f"{os.major(number)}:{os.minor(number)}")
             self.write(gpu / "drm" / name / "uevent", "")
+        control = audio / "sound/card7/controlC7"
+        self.write(control.parent / "uevent", "")
+        self.write(control / "uevent", "")
+        sound = self.root / "class/sound"
+        sound.mkdir(parents=True)
+        (sound / control.name).symlink_to(control)
+        snd = self.graphics.devices / "snd"
+        snd.mkdir()
+        (snd / control.name).symlink_to("/dev/full")
         outputs = self.root / "class/drm"
         self.write(outputs / "card2-eDP-1/enabled", "enabled")
         other = self.pci / "0000:65:00.0"
@@ -99,16 +108,23 @@ class GraphicsModeTest(unittest.TestCase):
             (self.vendor_units / "display-manager.service.wants" / UNIT_NAME).unlink()
             self.write(self.graphics.pending, "old-boot")
         events = [gpu / "drm" / name / "uevent" for name in ("card4", "renderD133")]
+        card = audio / "sound/card7"
+        other_card = self.pci / "0000:65:00.1/sound/card0/uevent"
+        self.write(other_card, "")
         actual_write = self.graphics._write
 
         def disconnect(attribute, value):
+            self.assertEqual((card / "uevent").read_text().strip(), "remove")
+            self.assertEqual((card / "controlC7/uevent").read_text(), "")
+            self.assertEqual(other_card.read_text(), "")
             self.assertEqual([event.read_text().strip() for event in events], ["remove", "remove"])
             actual_write(attribute, value)
             gpu.rename(self.root / "removed-gpu")
             audio.rename(self.root / "removed-audio")
 
         with patch("legion_linux.graphics.time.sleep"), patch("legion_linux.graphics.subprocess.run") as inspect:
-            inspect.return_value = CompletedProcess([], 0, "decoder 123", "")
+            control = self.graphics.devices / "snd/controlC7"
+            inspect.return_value = CompletedProcess([], 0, f"sound-service 123 {control}", "")
             with (
                 patch("sys.argv", ["legion_cli", "graphics-mode", "switch-integrated-live"]),
                 patch.object(legion_cli, "GraphicsMode", return_value=self.graphics),
@@ -116,6 +132,9 @@ class GraphicsModeTest(unittest.TestCase):
             ):
                 self.assertEqual(legion_cli.main(), 2)
                 self.assertEqual("scheduled for restart" in output.getvalue(), startup)
+                self.assertIn(f"sound-service 123 {control}", output.getvalue())
+                self.assertIn(str(control), inspect.call_args.args[0])
+            self.assertEqual((card / "uevent").read_text().strip(), "change")
             self.assertEqual(self.graphics.selected(), Mode.HYBRID)
             self.assertEqual(self.graphics.pending.exists(), startup)
             self.assertEqual([event.read_text().strip() for event in events], ["add", "add"])

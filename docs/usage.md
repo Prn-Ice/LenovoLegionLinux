@@ -171,10 +171,11 @@ after a restart.
 
 On the Legion Slim 7 16APH8 (82Y4), run
 `sudo legion_cli graphics-mode switch-integrated-live` from Hybrid to try the
-switch in your current session. The command finds NVIDIA’s display and render
-devices and asks the desktop to release them. It checks active displays, open
-NVIDIA graphics and audio handles, and GPU sleep state before asking firmware
-to disconnect NVIDIA. If an app still has the GPU open, close the app and retry.
+switch in your current session. The command asks the desktop to release the
+NVIDIA display, render device, and HDMI audio card. Sound playing through
+NVIDIA may stop. Before asking firmware to disconnect NVIDIA, it checks active
+displays, open graphics and audio files, and GPU sleep state. If files are
+still open, the error lists the processes and devices found by `lsof`.
 If the startup service is enabled and has access to `lsof`, the command also
 schedules the switch for the next boot. A blocked attempt
 announces the devices to the desktop again while firmware remains in Hybrid.
