@@ -207,10 +207,10 @@ static void ecram_write(struct ecram *ram, u16 offset, u8 value) {
             "jycn_write_fancurve_levels",
             "read_fancurve",
             "wmi_fancurve_speed_unit",
+            "m1cn48ww_fan_table",
             "fancurve_write_allowed",
             "fantable_row_to_ladder",
             "fancurve_level_table_sanitize",
-            "m1cn48ww_fan_table",
             "wmi_sfan_uses_thermal_mode",
             "wmi_read_powermode",
             "read_fan_control_mode",
@@ -222,6 +222,7 @@ static void ecram_write(struct ecram *ram, u16 offset, u8 value) {
             "sync_powermode_locked",
             "fantable_ensure",
             "fan_max_show",
+            "m1cn48ww_fan_write_allowed",
             "wmi_write_fancurve_custom",
             "wmi_write_fancurve_defaults",
             "minifancurve_supported",
@@ -235,6 +236,7 @@ static void ecram_write(struct ecram *ram, u16 offset, u8 value) {
             "legion_attribute_uses_wmi3_powerlimits",
             "legion_sysfs_is_visible",
             "fancurve_speed_unit_show",
+            "fancurve_write_status_show",
         )
         functions = "\n".join(function(source, name) for name in names)
         point_attrs = re.findall(r"SENSOR_DEVICE_ATTR_2_RW\((\w+),\s*autopoint,\s*(\w+),\s*(\d+)\)", source)
@@ -1092,32 +1094,48 @@ int main(void) {
     }
     {
         struct legion_private m1cn = { .conf = &model_m1cn };
+        struct device laptop = { &m1cn };
         int calls = wmi_calls;
+        char status[32];
 
         dmi_fields[DMI_PRODUCT_NAME] = "82Y4";
         dmi_fields[DMI_BIOS_VERSION] = "M1CN49WW";
         assert(!wmi_sfan_uses_thermal_mode(m1cn.conf));
+        assert(fancurve_write_allowed(m1cn.conf) == -EPERM);
+        assert(fancurve_write_status_show(&laptop, NULL, status) > 0);
+        assert(strcmp(status, "unsupported\n") == 0);
         dmi_fields[DMI_BIOS_VERSION] = "M1CN48WW";
         assert(wmi_sfan_uses_thermal_mode(m1cn.conf));
-        assert(fancurve_write_allowed(m1cn.conf) == -EPERM);
+        assert(fancurve_write_allowed(m1cn.conf) == 0);
 
         power_mode = LEGION_WMI_POWERMODE_CUSTOM;
         thermal_mode = LEGION_WMI_POWERMODE_BALANCED;
         ac_supply = 1;
         assert(wmi_fancurve_mode(&m1cn) == LEGION_WMI_POWERMODE_BALANCED);
+        assert(fancurve_write_status_show(&laptop, NULL, status) > 0);
+        assert(strcmp(status, "requires-custom\n") == 0);
         assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EOPNOTSUPP);
         assert(wmi_calls == calls);
 
         thermal_mode = LEGION_WMI_POWERMODE_CUSTOM;
         ac_supply = 0;
-        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EOPNOTSUPP);
+        assert(fancurve_write_status_show(&laptop, NULL, status) > 0);
+        assert(strcmp(status, "requires-ac\n") == 0);
+        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -ENOLINK);
         ac_supply = -ENODEV;
-        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EOPNOTSUPP);
+        assert(wmi_write_fancurve_custom(&m1cn, &requested) == -ENOLINK);
         ac_supply = 1;
         ec_readonly = true;
+        assert(fancurve_write_status_show(&laptop, NULL, status) > 0);
+        assert(strcmp(status, "read-only\n") == 0);
         assert(wmi_write_fancurve_custom(&m1cn, &requested) == -EPERM);
         assert(wmi_calls == calls);
         ec_readonly = false;
+        assert(fancurve_write_status_show(&laptop, NULL, status) > 0);
+        assert(strcmp(status, "supported\n") == 0);
+        power_error = -EIO;
+        assert(fancurve_write_status_show(&laptop, NULL, status) == -EIO);
+        power_error = 0;
         assert(wmi_write_fancurve_custom(&m1cn, &requested) == 0);
         assert(wmi_calls == calls + 1 && last_payload[0] == 0xff);
 
