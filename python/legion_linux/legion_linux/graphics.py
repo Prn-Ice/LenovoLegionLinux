@@ -12,7 +12,7 @@ import subprocess
 import time
 
 from legion_linux.legion import LEGION_SYS_BASEPATH
-from legion_linux.graphics_boot import BOOT_PATH, BootSupportAction, GraphicsBoot
+from legion_linux.graphics_boot import BootSupportAction, GraphicsBoot
 
 
 class LiveSwitchBlocked(RuntimeError):
@@ -124,7 +124,7 @@ class GraphicsMode:
             "pending_mode": Mode.IGPU_ONLY.value if self.pending.is_file() else None,
             "dgpu_state": state,
             "available_modes": [mode.value for mode in self.choices()],
-            "boot_support": self.boot.status(supported),
+            "boot_support": self.boot.status(supported, which=shutil.which),
         }
 
     def _supports_igpu_disconnect(self):
@@ -144,7 +144,9 @@ class GraphicsMode:
         with self._lock_request():
             if action == BootSupportAction.ENABLE:
                 self._check_model()
-                unavailable = self.boot.status(True)["setup_unavailable"]
+                unavailable = self.boot.status(
+                    True, which=shutil.which, require_system_lsof=True
+                )["setup_unavailable"]
                 if unavailable == "missing-systemd":
                     raise RuntimeError("Graphics boot support requires systemd.")
                 if unavailable == "missing-lsof":
@@ -319,7 +321,7 @@ class GraphicsMode:
                 raise RuntimeError("Select Hybrid before trying a live switch.")
             if not shutil.which("lsof"):
                 raise RuntimeError("Install lsof system-wide to check which processes have NVIDIA open.")
-            fallback = self.boot.enabled() and shutil.which("lsof", path=BOOT_PATH)
+            fallback = self.boot.enabled() and self.boot.has_lsof(which=shutil.which)
             if fallback:
                 self._schedule()
             else:

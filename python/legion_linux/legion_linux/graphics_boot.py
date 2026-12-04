@@ -3,6 +3,7 @@
 from enum import Enum
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 from tempfile import NamedTemporaryFile
@@ -34,6 +35,36 @@ def _enabled(unit_directory):
     return link.is_symlink() and link.is_file()
 
 
+def _unit_path(unit_file):
+    try:
+        text = unit_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return BOOT_PATH
+    in_service = False
+    configured_path = None
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_service = line == "[Service]"
+            continue
+        if not in_service or not line.startswith("Environment="):
+            continue
+        value = line.split("=", 1)[1].strip()
+        if not value:
+            configured_path = None
+            continue
+        try:
+            tokens = shlex.split(value)
+        except ValueError:
+            continue
+        for token in tokens:
+            if token.startswith("PATH="):
+                configured_path = token.split("=", 1)[1]
+    return configured_path or BOOT_PATH
+
+
 class GraphicsBoot:
     def __init__(self, local=LOCAL_UNITS, system=SYSTEM_UNITS):
         self.local = local
@@ -50,16 +81,32 @@ class GraphicsBoot:
         except FileNotFoundError:
             return False
 
-    def enabled(self):
-        return any(_enabled(location) for location in (*self.system, self.local))
+    def _enabled_units(self):
+        units = []
+        for location in (*self.system, self.local):
+            link = _wants_directory(location) / UNIT_NAME
+            if link.is_symlink() and link.is_file():
+                units.append(link)
+        return units
 
-    def status(self, supported_model):
+    def enabled(self):
+        return bool(self._enabled_units())
+
+    def has_lsof(self, which=shutil.which, require_system_lsof=False):
+        if require_system_lsof:
+            return bool(which("lsof", path=BOOT_PATH))
+        units = self._enabled_units()
+        if not units:
+            return bool(which("lsof", path=BOOT_PATH))
+        return any(bool(which("lsof", path=_unit_path(unit))) for unit in units)
+
+    def status(self, supported_model, which=shutil.which, require_system_lsof=False):
         reason = None
         if not supported_model:
             reason = "unsupported-model"
         elif not Path("/run/systemd/system").is_dir():
             reason = "missing-systemd"
-        elif not shutil.which("lsof", path=BOOT_PATH):
+        elif not self.has_lsof(which=which, require_system_lsof=require_system_lsof):
             reason = "missing-lsof"
         return {
             "enabled": supported_model and Path("/run/systemd/system").is_dir() and self.enabled(),
