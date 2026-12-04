@@ -160,6 +160,76 @@ class GraphicsModeTest(unittest.TestCase):
         self.assertNotIn("scheduled", str(failure.exception))
         self.assertFalse(self.graphics.pending.exists())
 
+    def test_enabled_boot_unit_with_custom_path_lsof_is_supported_and_schedules_restart(self):
+        self.prepare_live_switch()
+        self.write(
+            self.vendor_units / UNIT_NAME,
+            '[Unit]\nDescription=Test\n\n[Service]\nEnvironment="PATH=/nix/store/custom-lsof/bin:/usr/bin"\n',
+        )
+
+        def find_lsof(_name, path=None):
+            if path is None or "/nix/store/custom-lsof/bin" in path.split(":"):
+                return "/nix/store/custom-lsof/bin/lsof"
+            return None
+
+        with (
+            patch("legion_linux.graphics.shutil.which", side_effect=find_lsof),
+            patch("legion_linux.graphics_boot.Path.is_dir", return_value=True),
+            patch("legion_linux.graphics.time.sleep"),
+            patch.object(self.graphics, "_check_clients", side_effect=RuntimeError("NVIDIA is in use")),
+        ):
+            status = self.graphics.status()
+            self.assertTrue(status["boot_support"]["enabled"])
+            self.assertIsNone(status["boot_support"]["setup_unavailable"])
+            with self.assertRaises(LiveSwitchBlocked) as failure:
+                self.graphics.switch_integrated_live()
+        self.assertIn("scheduled", str(failure.exception))
+        self.assertTrue(self.graphics.pending.exists())
+
+    def test_enabled_boot_unit_without_lsof_in_unit_path_reports_missing_lsof(self):
+        self.prepare_live_switch()
+        self.write(
+            self.vendor_units / UNIT_NAME,
+            '[Service]\nEnvironment="PATH=/empty/bin"\n',
+        )
+
+        def find_lsof(_name, path=None):
+            if path is None:
+                return "/nix/store/packaged/bin/lsof"
+            return None
+
+        with (
+            patch("legion_linux.graphics.shutil.which", side_effect=find_lsof),
+            patch("legion_linux.graphics_boot.Path.is_dir", return_value=True),
+            patch("legion_linux.graphics.time.sleep"),
+            patch.object(self.graphics, "_check_clients", side_effect=RuntimeError("NVIDIA is in use")),
+        ):
+            status = self.graphics.status()
+            self.assertEqual(status["boot_support"]["setup_unavailable"], "missing-lsof")
+            with self.assertRaises(LiveSwitchBlocked) as failure:
+                self.graphics.switch_integrated_live()
+        self.assertNotIn("scheduled", str(failure.exception))
+        self.assertFalse(self.graphics.pending.exists())
+
+    def test_appimage_boot_enable_still_requires_system_boot_path_lsof(self):
+        self.prepare_live_switch()
+        self.write(
+            self.vendor_units / UNIT_NAME,
+            '[Service]\nEnvironment="PATH=/nix/store/custom-lsof/bin"\n',
+        )
+
+        def find_lsof(_name, path=None):
+            if path is not None and "/nix/store/custom-lsof/bin" in path.split(":"):
+                return "/nix/store/custom-lsof/bin/lsof"
+            return None
+
+        with (
+            patch("legion_linux.graphics.shutil.which", side_effect=find_lsof),
+            patch("legion_linux.graphics_boot.Path.is_dir", return_value=True),
+            self.assertRaisesRegex(RuntimeError, "lsof"),
+        ):
+            self.graphics.configure_boot_support(BootSupportAction.ENABLE)
+
     def test_missing_lsof_leaves_the_desktop_and_firmware_alone(self):
         gpu, _ = self.prepare_live_switch()
         with patch("legion_linux.graphics.shutil.which", return_value=None), self.assertRaisesRegex(
