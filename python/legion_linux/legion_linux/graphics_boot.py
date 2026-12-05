@@ -1,4 +1,4 @@
-"""Set up the one-shot graphics command in systemd's local unit directory."""
+"""Set up the one-shot graphics command and post-hibernate sleep hook."""
 
 from enum import Enum
 import os
@@ -9,8 +9,11 @@ import subprocess
 from tempfile import NamedTemporaryFile
 
 UNIT_NAME = "legion-graphics.service"
+SLEEP_HOOK_NAME = "legion-graphics"
+SLEEP_TEMPLATE_NAME = "legion-graphics-sleep"
 BOOT_PATH = "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
 LOCAL_UNITS = Path("/etc/systemd/system.attached")
+LOCAL_SLEEP_HOOKS = Path("/etc/systemd/system-sleep")
 SYSTEM_UNITS = (
     Path("/etc/systemd/system"),
     Path("/usr/local/lib/systemd/system"),
@@ -66,11 +69,12 @@ def _unit_path(unit_file):
 
 
 class GraphicsBoot:
-    def __init__(self, local=LOCAL_UNITS, system=SYSTEM_UNITS):
+    def __init__(self, local=LOCAL_UNITS, system=SYSTEM_UNITS, sleep_hooks=LOCAL_SLEEP_HOOKS):
         self.local = local
         self.system = system
         self.unit = local / UNIT_NAME
         self.link = _wants_directory(local) / UNIT_NAME
+        self.sleep_hook = sleep_hooks / SLEEP_HOOK_NAME
 
     def _owns_unit(self):
         if self.unit.is_symlink() or not self.unit.is_file():
@@ -78,6 +82,17 @@ class GraphicsBoot:
         try:
             with self.unit.open(encoding="ascii", errors="replace") as stream:
                 return stream.readline(len(OWNER)) == OWNER
+        except FileNotFoundError:
+            return False
+
+    def _owns_sleep_hook(self):
+        if self.sleep_hook.is_symlink() or not self.sleep_hook.is_file():
+            return False
+        try:
+            with self.sleep_hook.open(encoding="ascii", errors="replace") as stream:
+                first = stream.readline(len("#!/bin/sh\n"))
+                second = stream.readline(len(OWNER))
+                return first == "#!/bin/sh\n" and second == OWNER
         except FileNotFoundError:
             return False
 
@@ -114,15 +129,34 @@ class GraphicsBoot:
             "setup_unavailable": reason,
         }
 
+    @staticmethod
+    def _write_atomic(target, content, mode):
+        with NamedTemporaryFile(mode="w", dir=target.parent, encoding="ascii", delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                stream.write(content)
+                stream.flush()
+                os.fchmod(stream.fileno(), mode)
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
+
     def _check_local_paths(self):
-        for directory in (*reversed(self.link.parent.parents), self.link.parent):
-            if not directory.exists() and not directory.is_symlink():
-                continue
-            info = directory.lstat()
-            if directory.is_symlink() or not directory.is_dir() or info.st_uid != 0 or info.st_mode & 0o022:
-                raise RuntimeError(f"Boot support requires an administrator-controlled directory: {directory}.")
+        checked = set()
+        for leaf in (self.link.parent, self.sleep_hook.parent):
+            for directory in (*reversed(leaf.parents), leaf):
+                if directory in checked:
+                    continue
+                checked.add(directory)
+                if not directory.exists() and not directory.is_symlink():
+                    continue
+                info = directory.lstat()
+                if directory.is_symlink() or not directory.is_dir() or info.st_uid != 0 or info.st_mode & 0o022:
+                    raise RuntimeError(f"Boot support requires an administrator-controlled directory: {directory}.")
         if (self.unit.exists() or self.unit.is_symlink()) and not self._owns_unit():
             raise RuntimeError(f"Another installation owns {self.unit}.")
+        if (self.sleep_hook.exists() or self.sleep_hook.is_symlink()) and not self._owns_sleep_hook():
+            raise RuntimeError(f"Another installation owns {self.sleep_hook}.")
         if self.link.is_symlink() and self.link.readlink() == Path("..", UNIT_NAME):
             return
         if self.link.exists() or self.link.is_symlink():
@@ -132,25 +166,25 @@ class GraphicsBoot:
         self._check_local_paths()
         if enable:
             self.link.parent.mkdir(parents=True, exist_ok=True)
+            self.sleep_hook.parent.mkdir(parents=True, exist_ok=True)
             if not self._owns_unit():
                 template = Path(__file__).with_name(UNIT_NAME).read_text(encoding="ascii")
-                with NamedTemporaryFile(mode="w", dir=self.local, encoding="ascii", delete=False) as stream:
-                    temporary = Path(stream.name)
-                    try:
-                        stream.write(OWNER + template)
-                        stream.flush()
-                        os.fchmod(stream.fileno(), 0o644)
-                        temporary.replace(self.unit)
-                    finally:
-                        temporary.unlink(missing_ok=True)
+                self._write_atomic(self.unit, OWNER + template, 0o644)
             if not self.link.is_symlink():
                 self.link.symlink_to(Path("..", UNIT_NAME))
+            if not self._owns_sleep_hook():
+                template = Path(__file__).with_name(SLEEP_TEMPLATE_NAME).read_text(encoding="ascii")
+                shebang, rest = template.split("\n", 1)
+                if shebang != "#!/bin/sh":
+                    raise RuntimeError(f"Unexpected sleep hook shebang: {shebang}.")
+                self._write_atomic(self.sleep_hook, f"{shebang}\n{OWNER}{rest}", 0o755)
         else:
-            if not self._owns_unit():
-                return
-            if self.link.is_symlink():
-                self.link.unlink()
-            self.unit.unlink()
+            if self._owns_unit():
+                if self.link.is_symlink():
+                    self.link.unlink()
+                self.unit.unlink()
+            if self._owns_sleep_hook():
+                self.sleep_hook.unlink()
 
     @staticmethod
     def reload():

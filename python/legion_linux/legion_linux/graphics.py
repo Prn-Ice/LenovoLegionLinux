@@ -233,10 +233,13 @@ class GraphicsMode:
             functions = self._nvidia_functions()
             if not functions:
                 return functions
-            if all((device / "driver").is_symlink() for device in functions):
-                gpu, _ = self._check_attached(functions)
-                if self._asleep(gpu):
-                    return functions
+            if len(functions) == 2 and all((device / "driver").is_symlink() for device in functions):
+                try:
+                    gpu, _ = self._check_attached(functions)
+                    if self._asleep(gpu):
+                        return functions
+                except FileNotFoundError:
+                    pass
             time.sleep(1)
         return self._nvidia_functions()
 
