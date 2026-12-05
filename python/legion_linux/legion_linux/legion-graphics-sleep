@@ -1,0 +1,26 @@
+#!/bin/sh
+# Disconnect NVIDIA after hibernate before systemd thaws user sessions.
+set -eu
+
+if [ "${1:-}" != "post" ]; then
+  exit 0
+fi
+
+if [ -n "${SYSTEMD_SLEEP_ACTION:-}" ]; then
+  case "$SYSTEMD_SLEEP_ACTION" in
+    hibernate|hybrid-sleep) ;;
+    *) exit 0 ;;
+  esac
+else
+  case "${2:-}" in
+    hibernate|hybrid-sleep|suspend-then-hibernate) ;;
+    *) exit 0 ;;
+  esac
+fi
+
+[ -e /sys/devices/platform/legion/igpumode ] || exit 0
+
+export PATH="/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
+command -v legion_cli >/dev/null 2>&1 || exit 0
+legion_cli graphics-mode apply --help >/dev/null 2>&1 || exit 0
+exec timeout --kill-after=5s 90s legion_cli graphics-mode apply

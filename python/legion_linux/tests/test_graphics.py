@@ -2,6 +2,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import os
 from pathlib import Path
+import shutil
+import stat
+import subprocess
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,7 +12,7 @@ from unittest.mock import patch
 
 from legion_linux import legion_cli
 from legion_linux.graphics import GraphicsMode, LiveSwitchBlocked, LiveSwitchIncomplete, Mode
-from legion_linux.graphics_boot import BootSupportAction, GraphicsBoot, UNIT_NAME
+from legion_linux.graphics_boot import BootSupportAction, GraphicsBoot, OWNER, UNIT_NAME
 
 
 class GraphicsModeTest(unittest.TestCase):
@@ -22,7 +25,11 @@ class GraphicsModeTest(unittest.TestCase):
         self.pci.mkdir(parents=True)
         self.graphics = GraphicsMode(legion=self.legion, sysfs=self.root, state=self.root / "state")
         self.vendor_units = self.root / "vendor"
-        self.graphics.boot = GraphicsBoot(local=self.root / "local", system=(self.vendor_units,))
+        self.graphics.boot = GraphicsBoot(
+            local=self.root / "local",
+            system=(self.vendor_units,),
+            sleep_hooks=self.root / "system-sleep",
+        )
         root_user = patch("legion_linux.graphics.os.geteuid", return_value=0)
         root_user.start()
         self.addCleanup(root_user.stop)
@@ -460,6 +467,134 @@ class GraphicsModeTest(unittest.TestCase):
         with patch.object(self.graphics, "_write") as write:
             self.graphics.apply()
         write.assert_not_called()
+
+    def test_wait_for_idle_waits_for_second_nvidia_function(self):
+        gpu = self.pci / "0000:01:00.0"
+        audio = self.pci / "0000:01:00.1"
+        self.write(gpu / "vendor", "0x10de")
+        self.write(gpu / "class", "0x030000")
+        (gpu / "driver").symlink_to("driver-name")
+        self.write(gpu / "power_state", "D3cold")
+        self.write(gpu / "power/runtime_status", "suspended")
+        self.write(gpu / "power/runtime_usage", "0")
+
+        def finish_hotplug(_seconds):
+            self.write(audio / "vendor", "0x10de")
+            self.write(audio / "class", "0x040300")
+            (audio / "driver").symlink_to("driver-name")
+
+        with patch("legion_linux.graphics.time.sleep", side_effect=finish_hotplug) as sleep:
+            functions = self.graphics._wait_for_idle()
+        sleep.assert_called_once_with(1)
+        self.assertEqual(sorted(device.name for device in functions), ["0000:01:00.0", "0000:01:00.1"])
+
+    def test_boot_support_installs_and_removes_sleep_hook_and_rejects_foreign_hook(self):
+        boot = self.graphics.boot
+        with (
+            patch.object(boot, "_check_local_paths"),
+            patch.object(boot, "status", return_value={"setup_unavailable": None}),
+            patch.object(boot, "reload"),
+        ):
+            self.graphics.configure_boot_support(BootSupportAction.ENABLE)
+            self.assertTrue(boot.sleep_hook.is_file())
+            self.assertFalse(boot.sleep_hook.is_symlink())
+            self.assertEqual(stat.S_IMODE(boot.sleep_hook.stat().st_mode), 0o755)
+            lines = boot.sleep_hook.read_text(encoding="ascii").splitlines(keepends=True)
+            self.assertEqual(lines[0], "#!/bin/sh\n")
+            self.assertEqual(lines[1], OWNER)
+
+            self.graphics.configure_boot_support(BootSupportAction.DISABLE)
+            self.assertFalse(boot.sleep_hook.exists())
+
+        self.write(boot.sleep_hook, "#!/bin/sh\necho foreign\n")
+        real_lstat = Path.lstat
+        root_dir_stat = os.stat_result((stat.S_IFDIR | 0o755, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+
+        def admin_dirs_lstat(path):
+            info = real_lstat(path)
+            if stat.S_ISDIR(info.st_mode):
+                return root_dir_stat
+            return info
+
+        with (
+            patch.object(Path, "lstat", admin_dirs_lstat),
+            patch.object(boot, "status", return_value={"setup_unavailable": None}),
+            patch.object(boot, "reload"),
+            self.assertRaisesRegex(RuntimeError, "Another installation owns"),
+        ):
+            self.graphics.configure_boot_support(BootSupportAction.ENABLE)
+
+    def test_sleep_hook_filters_actions_and_invokes_apply_on_hibernate(self):
+        boot = self.graphics.boot
+        with (
+            patch.object(boot, "_check_local_paths"),
+            patch.object(boot, "status", return_value={"setup_unavailable": None}),
+            patch.object(boot, "reload"),
+        ):
+            self.graphics.configure_boot_support(BootSupportAction.ENABLE)
+
+        hook_text = boot.sleep_hook.read_text(encoding="ascii")
+        # Trace no-op paths directly on the installed hook before it touches sysfs or PATH.
+        for args, action in (
+            (["pre", "hibernate"], "hibernate"),
+            (["post", "suspend"], "suspend"),
+            (["post", "suspend-then-hibernate"], "suspend"),
+        ):
+            result = subprocess.run(
+                ["sh", "-x", str(boot.sleep_hook), *args],
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "SYSTEMD_SLEEP_ACTION": action},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertNotIn("igpumode", result.stderr)
+
+        # Exercise the hibernate path against a fake sysfs marker and fake legion_cli.
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        log = self.root / "cli.log"
+        marker = self.root / "igpumode"
+        marker.write_text("1\n", encoding="ascii")
+        fake_cli = bin_dir / "legion_cli"
+        fake_cli.write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{log}"\n',
+            encoding="ascii",
+        )
+        fake_cli.chmod(0o755)
+        timeout_dir = str(Path(shutil.which("timeout")).parent)
+        test_hook = self.root / "test-sleep-hook"
+        test_hook.write_text(
+            hook_text.replace("/sys/devices/platform/legion/igpumode", str(marker)).replace(
+                'PATH="/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"',
+                f'PATH="{bin_dir}:{timeout_dir}:/usr/bin:/bin"',
+            ),
+            encoding="ascii",
+        )
+        test_hook.chmod(0o755)
+
+        for args, action in (
+            (["post", "hibernate"], ""),
+            (["post", "suspend-then-hibernate"], "hibernate"),
+        ):
+            result = subprocess.run(
+                [str(test_hook), *args],
+                env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SYSTEMD_SLEEP_ACTION": action},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+        self.assertEqual(
+            log.read_text(encoding="ascii").splitlines(),
+            [
+                "graphics-mode apply --help",
+                "graphics-mode apply",
+                "graphics-mode apply --help",
+                "graphics-mode apply",
+            ],
+        )
 
 
 if __name__ == "__main__":
