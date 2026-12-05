@@ -291,6 +291,13 @@ struct model_config {
 	 * GPU PPAB/cTGP attributes visible.
 	 */
 	bool skip_unusable_oc_attrs;
+	/*
+	 * Hide cpu_oc and gpu_oc when the legacy WMAC/WMAD overclock methods
+	 * are firmware stubs (even if GameZone IsSupportGpuOC is nonzero for
+	 * userspace GPU clock offsets), while keeping the separate power-limit
+	 * attributes visible.
+	 */
+	bool skip_oc_toggles;
 	/* The lockfancontroller attribute writes EC byte
 	 * EXT_LOCKFANCONTROLLER through Super-I/O port I/O regardless of
 	 * the configured access methods; set on models whose EC does not
@@ -1328,6 +1335,13 @@ static const struct model_config model_m1cn = {
 	.ramio_size = 0x600,
 	/* M1CN48WW Fan_Set_Table takes one shared table of levels 1..10. */
 	.wmi_fancurve_speed_only = true,
+	/*
+	 * M1CN48WW (82Y4) stubs out the legacy WMAC/WMAD overclock methods
+	 * (IsSupportCpuOC returns 0; IsSupportGpuOC returns 5 for userspace
+	 * NVIDIA clock offsets), so hide cpu_oc and gpu_oc while keeping the
+	 * separate power-limit attributes visible.
+	 */
+	.skip_oc_toggles = true,
 	.fancurve_write_unvalidated = true
 };
 
@@ -10554,6 +10568,20 @@ static bool legion_attribute_uses_wmi3_powerlimits(const struct attribute *attr)
 	       attr == &dev_attr_gpu_power_target_offset.attr;
 }
 
+static bool legion_oc_toggle_hidden(const struct model_config *conf,
+				    bool is_cpu_oc, bool is_gpu_oc,
+				    int support_query_err,
+				    unsigned long supported)
+{
+	if (!is_cpu_oc && !is_gpu_oc)
+		return false;
+	if (conf->skip_oc_toggles)
+		return true;
+	if (!support_query_err && supported == 0)
+		return true;
+	return false;
+}
+
 static umode_t legion_sysfs_is_visible(struct kobject *kobj,
 				       struct attribute *attr, int idx)
 {
@@ -10584,6 +10612,27 @@ static umode_t legion_sysfs_is_visible(struct kobject *kobj,
 					WMI_METHOD_ID_ISSUPPORTOD,
 					&supported) &&
 		    supported == 0)
+			return 0;
+	}
+	if (attr == &dev_attr_cpu_oc.attr || attr == &dev_attr_gpu_oc.attr) {
+		bool is_cpu = attr == &dev_attr_cpu_oc.attr;
+		unsigned long supported = 0;
+		int err = -ENODEV;
+
+		/*
+		 * Hide legacy OC toggles when a model flags WMAC/WMAD OC
+		 * methods as stubs or when GameZone explicitly reports OC
+		 * unsupported; keep them when the query fails on unflagged
+		 * models.
+		 */
+		if (!priv->conf->skip_oc_toggles)
+			err = wmi_exec_noarg_int(
+				LEGION_WMI_GAMEZONE_GUID, 0,
+				is_cpu ? WMI_METHOD_ID_ISSUPPORTCPUOC :
+					 WMI_METHOD_ID_ISSUPPORTGPUOC,
+				&supported);
+		if (legion_oc_toggle_hidden(priv->conf, is_cpu, !is_cpu, err,
+					    supported))
 			return 0;
 	}
 	if (attr == &dev_attr_fn_lock.attr)
