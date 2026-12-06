@@ -40,11 +40,13 @@ class GraphicsMode:
         sysfs=Path("/sys"),
         devices=Path("/dev"),
         state=Path("/var/lib/legion-graphics"),
+        mounts=Path("/proc/self/mounts"),
     ):
         self.legion = legion
         self.sysfs = sysfs
         self.devices = devices
         self.pending = state / "igpu-only-request"
+        self.mounts = mounts
         self.boot = GraphicsBoot()
 
     @contextmanager
@@ -207,13 +209,33 @@ class GraphicsMode:
             raise RuntimeError("Could not find NVIDIA device files to check.")
         return nodes
 
+    def _fuse_mounts(self):
+        try:
+            text = self.mounts.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        mounts = set()
+        for line in text.splitlines():
+            fields = line.split()
+            if len(fields) < 3:
+                continue
+            fstype = fields[2]
+            if fstype != "fuse" and not fstype.startswith("fuse."):
+                continue
+            target = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), fields[1])
+            if target == "/" or target == "/dev" or target.startswith("/dev/"):
+                continue
+            mounts.add(target)
+        return sorted(mounts)
+
     def _check_clients(self, gpu, audio, expected=None):
         nodes = self._client_nodes(gpu, audio)
         if expected is not None and self._node_ids(nodes) != expected:
             raise RuntimeError("NVIDIA device files changed during the switch. Try again.")
+        exempt = [arg for mount in self._fuse_mounts() for arg in ("-e", mount)]
         try:
             result = subprocess.run(
-                ["lsof", "-nP", "+c", "0", "-f", "--", *map(str, nodes)],
+                ["lsof", "-w", *exempt, "-nP", "+c", "0", "-f", "--", *map(str, nodes)],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
