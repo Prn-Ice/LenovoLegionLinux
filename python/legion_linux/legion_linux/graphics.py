@@ -194,6 +194,10 @@ class GraphicsMode:
         ]
         nvidia = []
         for entry in self.devices.glob("nvidia*"):
+            # /dev/nvidiactl is a driver-global control node kept open by EGL/VA-API
+            # probes even when no GPU is attached and holds no per-GPU usage reference.
+            if entry.name == "nvidiactl":
+                continue
             if entry.is_dir():
                 nvidia.extend(entry.iterdir())
             else:
