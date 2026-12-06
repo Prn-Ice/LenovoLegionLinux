@@ -23,7 +23,12 @@ class GraphicsModeTest(unittest.TestCase):
         self.legion = self.root / "legion"
         self.pci = self.root / "bus/pci/devices"
         self.pci.mkdir(parents=True)
-        self.graphics = GraphicsMode(legion=self.legion, sysfs=self.root, state=self.root / "state")
+        self.graphics = GraphicsMode(
+            legion=self.legion,
+            sysfs=self.root,
+            state=self.root / "state",
+            mounts=self.root / "mounts",
+        )
         self.vendor_units = self.root / "vendor"
         self.graphics.boot = GraphicsBoot(
             local=self.root / "local",
@@ -612,6 +617,38 @@ class GraphicsModeTest(unittest.TestCase):
                 ]
             ),
         )
+
+    def test_check_clients_exempts_fuse_mounts_and_suppresses_lsof_warnings(self):
+        gpu, audio = self.add_nvidia()
+        self.graphics.devices = self.root / "dev"
+        self.write(self.graphics.devices / "nvidia0", "")
+        self.graphics.mounts.write_text(
+            "\n".join(
+                [
+                    "portal /run/user/1000/doc fuse.portal rw,nosuid,nodev,relatime,user_id=1000,group_id=100 0 0",
+                    r"sshfs /mnt/my\040drive fuse.sshfs rw 0 0",
+                    "fusectl /sys/fs/fuse/connections fusectl rw 0 0",
+                    "/dev/nvme0n1p2 / ext4 rw 0 0",
+                    "devtmpfs /dev devtmpfs rw 0 0",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        with (
+            patch.object(Path, "is_char_device", return_value=True),
+            patch("legion_linux.graphics.subprocess.run") as run,
+        ):
+            run.return_value = CompletedProcess([], 1, "", "")
+            self.graphics._check_clients(gpu, audio)
+        command = run.call_args.args[0]
+        self.assertEqual(
+            command[:6],
+            ["lsof", "-w", "-e", "/mnt/my drive", "-e", "/run/user/1000/doc"],
+        )
+        self.assertNotIn("/sys/fs/fuse/connections", command)
+        self.assertNotIn("/", command)
+        self.assertNotIn("/dev", command)
 
 
 if __name__ == "__main__":
