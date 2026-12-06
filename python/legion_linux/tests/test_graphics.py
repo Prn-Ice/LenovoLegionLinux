@@ -596,6 +596,23 @@ class GraphicsModeTest(unittest.TestCase):
             ],
         )
 
+    def test_client_nodes_ignores_global_nvidiactl_control_device(self):
+        gpu, audio = self.add_nvidia()
+        self.graphics.devices = self.root / "dev"
+        for name in ("nvidiactl", "nvidia0", "nvidia-modeset"):
+            self.write(self.graphics.devices / name, "")
+        with patch.object(Path, "is_char_device", return_value=True):
+            nodes = self.graphics._client_nodes(gpu, audio)
+        self.assertEqual(
+            nodes,
+            sorted(
+                [
+                    self.graphics.devices / "nvidia0",
+                    self.graphics.devices / "nvidia-modeset",
+                ]
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
