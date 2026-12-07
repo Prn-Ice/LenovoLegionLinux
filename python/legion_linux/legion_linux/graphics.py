@@ -187,6 +187,26 @@ class GraphicsMode:
             )
         )
 
+    @staticmethod
+    def _resync_power(gpu):
+        control = gpu / "power/control"
+        try:
+            previous = control.read_text(encoding="ascii").strip()
+        except FileNotFoundError:
+            return False
+        if previous != "auto":
+            return False
+        try:
+            control.write_text("on\n", encoding="ascii")
+        except FileNotFoundError:
+            return False
+        finally:
+            try:
+                control.write_text(f"{previous}\n", encoding="ascii")
+            except FileNotFoundError:
+                pass
+        return True
+
     def _client_nodes(self, gpu, audio):
         drm = [self.devices / "dri" / node.name for node in (gpu / "drm").glob("*") if "-" not in node.name]
         sound = [
@@ -279,8 +299,19 @@ class GraphicsMode:
 
     def _detach(self, select, live_nodes=(), client_ids=None):
         self._check_model()
-        for attempt in range(5):
-            functions = self._wait_for_idle() if attempt == 0 else self._nvidia_functions()
+        wait_for_idle = True
+        power_resynced = False
+        settle_after_resync = False
+        for _ in range(5):
+            functions = self._wait_for_idle() if wait_for_idle else self._nvidia_functions()
+            wait_for_idle = False
+            if settle_after_resync:
+                settle_after_resync = False
+                for _ in range(5):
+                    if not functions:
+                        break
+                    time.sleep(1)
+                    functions = self._nvidia_functions()
             if not functions:
                 if select:
                     raise RuntimeError("NVIDIA must be present to select iGPU-only from hybrid mode.")
@@ -300,6 +331,22 @@ class GraphicsMode:
             else:
                 self._write("notify_dgpu", 1)
             time.sleep(5)
+            # After shutdown-mode hibernation, ACPI PG00's cached on-state
+            # (M239) can stay 0 while the GPU rail is still powered on, so
+            # PG00._OFF skips cutting power and DGHP(0) only sets DGBS=1.
+            # One D3cold -> D0 -> D3cold cycle runs PG00._ON (syncing M239=1)
+            # and PG00._OFF (cutting rail power and firing the deferred eject).
+            if not live_nodes and not power_resynced:
+                functions = self._nvidia_functions()
+                if len(functions) == 2 and all((device / "driver").is_symlink() for device in functions):
+                    try:
+                        gpu, _ = self._check_attached(functions)
+                        if self._asleep(gpu) and self._resync_power(gpu):
+                            power_resynced = True
+                            wait_for_idle = True
+                            settle_after_resync = True
+                    except FileNotFoundError:
+                        pass
         if self._nvidia_functions():
             raise RuntimeError("The firmware request did not disconnect NVIDIA.")
 
