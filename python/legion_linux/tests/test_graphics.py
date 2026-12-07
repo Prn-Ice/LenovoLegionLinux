@@ -772,6 +772,10 @@ class SleepHookTest(unittest.TestCase):
             (self.bin_dir / tool).symlink_to(resolved)
         self.igpumode = self.root / "igpumode"
         self.igpumode.write_text("1\n", encoding="ascii")
+        self.pci_devices = self.root / "pci_devices"
+        self.pci_devices.mkdir()
+        self.power_disk = self.root / "power_disk"
+        self.power_disk.write_text("platform\n", encoding="ascii")
         self.tty_active = self.root / "tty_active"
         self.tty_active.write_text("tty2\n", encoding="ascii")
         self.state_file = self.root / "pre-sleep-vt"
@@ -787,6 +791,8 @@ class SleepHookTest(unittest.TestCase):
             "PATH": str(self.bin_dir),
             "LEGION_SLEEP_PATH": str(self.bin_dir),
             "LEGION_IGPUMODE_PATH": str(self.igpumode),
+            "LEGION_PCI_DEVICES_DIR": str(self.pci_devices),
+            "LEGION_POWER_DISK_PATH": str(self.power_disk),
             "LEGION_TTY_ACTIVE": str(self.tty_active),
             "LEGION_SLEEP_VT_STATE": str(self.state_file),
             "TEST_LOG": str(self.log_file),
@@ -909,6 +915,33 @@ class SleepHookTest(unittest.TestCase):
         self.assertEqual(post.returncode, 0)
         self.assertFalse(self.state_file.exists())
         self.assertFalse(self.log_file.exists())
+
+    def test_pre_selects_shutdown_mode_when_igpu_only_and_dgpu_detached(self):
+        pre = self.run_hook("pre")
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        self.assertEqual(self.power_disk.read_text(encoding="ascii"), "shutdown\n")
+
+    def test_pre_preserves_hibernate_mode_when_hybrid_policy_selected(self):
+        self.igpumode.write_text("0\n", encoding="ascii")
+        pre = self.run_hook("pre")
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        self.assertEqual(self.power_disk.read_text(encoding="ascii"), "platform\n")
+
+    def test_pre_preserves_hibernate_mode_when_nvidia_gpu_attached(self):
+        gpu = self.pci_devices / "0000:01:00.0"
+        gpu.mkdir()
+        (gpu / "vendor").write_text("0x10de\n", encoding="ascii")
+        (gpu / "class").write_text("0x030000\n", encoding="ascii")
+
+        pre = self.run_hook("pre")
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        self.assertEqual(self.power_disk.read_text(encoding="ascii"), "platform\n")
+
+    def test_pre_preserves_power_disk_for_hybrid_sleep(self):
+        self.power_disk.write_text("suspend\n", encoding="ascii")
+        pre = self.run_hook("pre", action="hybrid-sleep", sleep_action="hybrid-sleep")
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        self.assertEqual(self.power_disk.read_text(encoding="ascii"), "suspend\n")
 
 
 if __name__ == "__main__":
