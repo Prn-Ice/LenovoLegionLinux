@@ -650,6 +650,107 @@ class GraphicsModeTest(unittest.TestCase):
         self.assertNotIn("/", command)
         self.assertNotIn("/dev", command)
 
+    def test_apply_resyncs_gpu_power_and_accepts_deferred_eject(self):
+        gpu, audio = self.add_nvidia()
+        control = gpu / "power/control"
+        self.write(control, "auto\n")
+        control_writes = []
+        original_write_text = Path.write_text
+        writes = []
+
+        def track_write_text(path, data, *args, **kwargs):
+            if path == control:
+                control_writes.append(data)
+            return original_write_text(path, data, *args, **kwargs)
+
+        def firmware_write(attribute, value):
+            writes.append((attribute, value))
+
+        def wait_for_idle():
+            if control_writes:
+                os.rename(gpu, self.root / "removed-gpu")
+                os.rename(audio, self.root / "removed-audio")
+                return []
+            return [gpu, audio]
+
+        with (
+            patch("legion_linux.graphics.time.sleep"),
+            patch.object(Path, "write_text", track_write_text),
+            patch.object(self.graphics, "_wait_for_idle", side_effect=wait_for_idle),
+            patch.object(self.graphics, "_check_clients"),
+            patch.object(self.graphics, "_write", side_effect=firmware_write),
+        ):
+            self.graphics.apply()
+
+        self.assertEqual(writes, [("notify_dgpu", 1)])
+        self.assertEqual(control_writes, ["on\n", "auto\n"])
+        self.assertEqual((self.root / "removed-gpu/power/control").read_text(encoding="ascii").strip(), "auto")
+        self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
+
+    def test_apply_resyncs_gpu_power_once_and_retries_notify(self):
+        gpu, audio = self.add_nvidia()
+        control = gpu / "power/control"
+        self.write(control, "auto\n")
+        control_writes = []
+        original_write_text = Path.write_text
+        writes = []
+
+        def track_write_text(path, data, *args, **kwargs):
+            if path == control:
+                control_writes.append(data)
+            return original_write_text(path, data, *args, **kwargs)
+
+        def firmware_write(attribute, value):
+            writes.append((attribute, value))
+            if len(writes) == 2:
+                os.rename(gpu, self.root / "removed-gpu")
+                os.rename(audio, self.root / "removed-audio")
+
+        with (
+            patch("legion_linux.graphics.time.sleep"),
+            patch.object(Path, "write_text", track_write_text),
+            patch.object(self.graphics, "_resync_power", wraps=self.graphics._resync_power) as resync,
+            patch.object(self.graphics, "_check_clients"),
+            patch.object(self.graphics, "_write", side_effect=firmware_write),
+        ):
+            self.graphics.apply()
+
+        resync.assert_called_once_with(gpu)
+        self.assertEqual(control_writes, ["on\n", "auto\n"])
+        self.assertEqual((self.root / "removed-gpu/power/control").read_text(encoding="ascii").strip(), "auto")
+        self.assertEqual(writes, [("notify_dgpu", 1), ("notify_dgpu", 1)])
+        self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
+
+    def test_resync_power_skips_non_auto_and_live_switch_does_not_resync(self):
+        gpu, audio = self.prepare_live_switch()
+        control = gpu / "power/control"
+        self.write(control, "on\n")
+        self.assertFalse(self.graphics._resync_power(gpu))
+        self.assertEqual(control.read_text(encoding="ascii").strip(), "on")
+
+        self.write(control, "auto\n")
+        actual_write = self.graphics._write
+        writes = []
+
+        def disconnect_on_retry(attribute, value):
+            writes.append((attribute, value))
+            actual_write(attribute, value)
+            if len(writes) == 2:
+                gpu.rename(self.root / "removed-gpu")
+                audio.rename(self.root / "removed-audio")
+
+        with (
+            patch("legion_linux.graphics.time.sleep"),
+            patch.object(self.graphics, "_resync_power") as resync,
+            patch.object(self.graphics, "_check_clients"),
+            patch.object(self.graphics, "_write", side_effect=disconnect_on_retry),
+        ):
+            self.graphics.switch_integrated_live()
+
+        resync.assert_not_called()
+        self.assertEqual(writes, [("igpumode", 1), ("notify_dgpu", 1)])
+        self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
+
 
 if __name__ == "__main__":
     unittest.main()
