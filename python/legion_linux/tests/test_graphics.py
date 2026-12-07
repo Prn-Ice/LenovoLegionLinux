@@ -541,7 +541,7 @@ class GraphicsModeTest(unittest.TestCase):
         hook_text = boot.sleep_hook.read_text(encoding="ascii")
         # Trace no-op paths directly on the installed hook before it touches sysfs or PATH.
         for args, action in (
-            (["pre", "hibernate"], "hibernate"),
+            (["pre", "suspend"], "suspend"),
             (["post", "suspend"], "suspend"),
             (["post", "suspend-then-hibernate"], "suspend"),
         ):
@@ -571,7 +571,7 @@ class GraphicsModeTest(unittest.TestCase):
         test_hook = self.root / "test-sleep-hook"
         test_hook.write_text(
             hook_text.replace("/sys/devices/platform/legion/igpumode", str(marker)).replace(
-                'PATH="/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"',
+                'PATH="${LEGION_SLEEP_PATH:-/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin}"',
                 f'PATH="{bin_dir}:{timeout_dir}:/usr/bin:/bin"',
             ),
             encoding="ascii",
@@ -584,7 +584,11 @@ class GraphicsModeTest(unittest.TestCase):
         ):
             result = subprocess.run(
                 [str(test_hook), *args],
-                env={"PATH": f"{bin_dir}:/usr/bin:/bin", "SYSTEMD_SLEEP_ACTION": action},
+                env={
+                    "PATH": f"{bin_dir}:{timeout_dir}:/usr/bin:/bin",
+                    "SYSTEMD_SLEEP_ACTION": action,
+                    "LEGION_SLEEP_VT_STATE": str(self.root / "pre-sleep-vt"),
+                },
                 capture_output=True,
                 text=True,
                 check=False,
@@ -750,6 +754,161 @@ class GraphicsModeTest(unittest.TestCase):
         resync.assert_not_called()
         self.assertEqual(writes, [("igpumode", 1), ("notify_dgpu", 1)])
         self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
+
+
+class SleepHookTest(unittest.TestCase):
+    HOOK_PATH = Path(__file__).resolve().parents[1] / "legion_linux/legion-graphics-sleep"
+
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.bin_dir = self.root / "bin"
+        self.bin_dir.mkdir()
+        for tool in ("rm", "timeout"):
+            resolved = shutil.which(tool)
+            if resolved is None:
+                self.fail(f"Required system utility {tool!r} not found in PATH")
+            (self.bin_dir / tool).symlink_to(resolved)
+        self.igpumode = self.root / "igpumode"
+        self.igpumode.write_text("1\n", encoding="ascii")
+        self.tty_active = self.root / "tty_active"
+        self.tty_active.write_text("tty2\n", encoding="ascii")
+        self.state_file = self.root / "pre-sleep-vt"
+        self.log_file = self.root / "calls.log"
+
+    def install_stub(self, name, body):
+        path = self.bin_dir / name
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="ascii")
+        path.chmod(0o755)
+
+    def run_hook(self, phase, action="hibernate", sleep_action="hibernate"):
+        env = {
+            "PATH": str(self.bin_dir),
+            "LEGION_SLEEP_PATH": str(self.bin_dir),
+            "LEGION_IGPUMODE_PATH": str(self.igpumode),
+            "LEGION_TTY_ACTIVE": str(self.tty_active),
+            "LEGION_SLEEP_VT_STATE": str(self.state_file),
+            "TEST_LOG": str(self.log_file),
+        }
+        if sleep_action is not None:
+            env["SYSTEMD_SLEEP_ACTION"] = sleep_action
+        return subprocess.run(
+            ["/bin/sh", str(self.HOOK_PATH), phase, action],
+            env=env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_pre_and_post_restore_vt_with_chvt_after_apply(self):
+        self.install_stub(
+            "legion_cli",
+            'printf "legion_cli %s\\n" "$*" >> "$TEST_LOG"\n'
+            'if [ "$*" = "graphics-mode apply --help" ] || [ "$*" = "graphics-mode apply" ]; then exit 0; fi\n'
+            'exit 1',
+        )
+        self.install_stub("chvt", 'printf "chvt %s\\n" "$*" >> "$TEST_LOG"')
+        self.install_stub("busctl", 'printf "busctl %s\\n" "$*" >> "$TEST_LOG"')
+
+        pre = self.run_hook("pre")
+        self.assertEqual(pre.returncode, 0, pre.stderr)
+        self.assertEqual(self.state_file.read_text(encoding="ascii"), "2\n")
+
+        self.tty_active.write_text("tty1\n", encoding="ascii")
+        post = self.run_hook("post")
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(
+            self.log_file.read_text(encoding="ascii").splitlines(),
+            [
+                "legion_cli graphics-mode apply --help",
+                "legion_cli graphics-mode apply",
+                "chvt 2",
+            ],
+        )
+
+    def test_post_skips_vt_switch_when_active_vt_unchanged(self):
+        self.install_stub("legion_cli", 'printf "legion_cli %s\\n" "$*" >> "$TEST_LOG"')
+        self.install_stub("chvt", 'printf "chvt %s\\n" "$*" >> "$TEST_LOG"')
+
+        self.assertEqual(self.run_hook("pre").returncode, 0)
+        post = self.run_hook("post")
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(
+            self.log_file.read_text(encoding="ascii").splitlines(),
+            [
+                "legion_cli graphics-mode apply --help",
+                "legion_cli graphics-mode apply",
+            ],
+        )
+
+    def test_post_falls_back_to_busctl_when_chvt_unavailable_or_fails(self):
+        self.install_stub("legion_cli", 'printf "legion_cli %s\\n" "$*" >> "$TEST_LOG"')
+        self.install_stub("busctl", 'printf "busctl %s\\n" "$*" >> "$TEST_LOG"')
+
+        # Without chvt on PATH
+        self.assertEqual(self.run_hook("pre").returncode, 0)
+        self.tty_active.write_text("tty1\n", encoding="ascii")
+        post = self.run_hook("post")
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(
+            self.log_file.read_text(encoding="ascii").splitlines()[-1],
+            "busctl call org.freedesktop.login1 /org/freedesktop/login1/seat/seat0 org.freedesktop.login1.Seat SwitchTo u 2",
+        )
+
+        # With failing chvt on PATH
+        self.log_file.unlink()
+        self.install_stub("chvt", 'printf "chvt %s\\n" "$*" >> "$TEST_LOG"\nexit 1')
+        self.tty_active.write_text("tty3", encoding="ascii")
+        self.assertEqual(self.run_hook("pre").returncode, 0)
+        self.assertEqual(self.state_file.read_text(encoding="ascii"), "3\n")
+        self.tty_active.write_text("tty1", encoding="ascii")
+        post = self.run_hook("post")
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertEqual(
+            self.log_file.read_text(encoding="ascii").splitlines()[-2:],
+            [
+                "chvt 3",
+                "busctl call org.freedesktop.login1 /org/freedesktop/login1/seat/seat0 org.freedesktop.login1.Seat SwitchTo u 3",
+            ],
+        )
+
+    def test_post_restores_vt_and_propagates_status_when_apply_fails(self):
+        self.install_stub(
+            "legion_cli",
+            'printf "legion_cli %s\\n" "$*" >> "$TEST_LOG"\n'
+            'if [ "$*" = "graphics-mode apply" ]; then exit 42; fi\n'
+            'exit 0',
+        )
+        self.install_stub("chvt", 'printf "chvt %s\\n" "$*" >> "$TEST_LOG"')
+
+        self.assertEqual(self.run_hook("pre").returncode, 0)
+        self.tty_active.write_text("tty1\n", encoding="ascii")
+        post = self.run_hook("post")
+        self.assertEqual(post.returncode, 42)
+        self.assertFalse(self.state_file.exists())
+        self.assertEqual(
+            self.log_file.read_text(encoding="ascii").splitlines(),
+            [
+                "legion_cli graphics-mode apply --help",
+                "legion_cli graphics-mode apply",
+                "chvt 2",
+            ],
+        )
+
+    def test_suspend_exits_without_touching_state_file(self):
+        self.install_stub("legion_cli", 'printf "legion_cli %s\\n" "$*" >> "$TEST_LOG"')
+        self.install_stub("chvt", 'printf "chvt %s\\n" "$*" >> "$TEST_LOG"')
+
+        pre = self.run_hook("pre", action="suspend", sleep_action="suspend")
+        post = self.run_hook("post", action="suspend", sleep_action="suspend")
+        self.assertEqual(pre.returncode, 0)
+        self.assertEqual(post.returncode, 0)
+        self.assertFalse(self.state_file.exists())
+        self.assertFalse(self.log_file.exists())
 
 
 if __name__ == "__main__":

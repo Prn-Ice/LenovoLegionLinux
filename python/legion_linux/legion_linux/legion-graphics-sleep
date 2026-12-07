@@ -1,10 +1,7 @@
 #!/bin/sh
-# Disconnect NVIDIA after hibernate before systemd thaws user sessions.
+# Disconnect NVIDIA after hibernate before systemd thaws user sessions, and
+# restore the active VT if a freshly enumerated GPU triggered a console switch.
 set -eu
-
-if [ "${1:-}" != "post" ]; then
-  exit 0
-fi
 
 if [ -n "${SYSTEMD_SLEEP_ACTION:-}" ]; then
   case "$SYSTEMD_SLEEP_ACTION" in
@@ -18,9 +15,65 @@ else
   esac
 fi
 
-[ -e /sys/devices/platform/legion/igpumode ] || exit 0
+[ -e "${LEGION_IGPUMODE_PATH:-/sys/devices/platform/legion/igpumode}" ] || exit 0
 
-export PATH="/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
-command -v legion_cli >/dev/null 2>&1 || exit 0
-legion_cli graphics-mode apply --help >/dev/null 2>&1 || exit 0
-exec timeout --kill-after=5s 90s legion_cli graphics-mode apply
+export PATH="${LEGION_SLEEP_PATH:-/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin}"
+tty_active="${LEGION_TTY_ACTIVE:-/sys/class/tty/tty0/active}"
+state_file="${LEGION_SLEEP_VT_STATE:-/run/legion-graphics-pre-sleep-vt}"
+
+read_active_vt() {
+  [ -r "$tty_active" ] || return 1
+  active_tty=""
+  IFS= read -r active_tty < "$tty_active" || [ -n "$active_tty" ] || return 1
+  case "$active_tty" in
+    tty[0-9]*) vt="${active_tty#tty}" ;;
+    *) return 1 ;;
+  esac
+  case "$vt" in
+    ""|*[!0-9]*|0) return 1 ;;
+  esac
+  printf '%s\n' "$vt"
+}
+
+restore_vt() {
+  [ -r "$state_file" ] || return 0
+  saved_vt=""
+  IFS= read -r saved_vt < "$state_file" || [ -n "$saved_vt" ] || true
+  rm -f "$state_file"
+  case "$saved_vt" in
+    ""|*[!0-9]*|0) return 0 ;;
+  esac
+  cur_vt="$(read_active_vt || true)"
+  if [ -n "$cur_vt" ] && [ "$cur_vt" = "$saved_vt" ]; then
+    return 0
+  fi
+  if command -v chvt >/dev/null 2>&1 && timeout 5s chvt "$saved_vt" >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v busctl >/dev/null 2>&1; then
+    timeout 5s busctl call org.freedesktop.login1 /org/freedesktop/login1/seat/seat0 org.freedesktop.login1.Seat SwitchTo u "$saved_vt" >/dev/null 2>&1 || true
+  fi
+}
+
+case "${1:-}" in
+  pre)
+    rm -f "$state_file"
+    if vt="$(read_active_vt)"; then
+      printf '%s\n' "$vt" > "$state_file"
+    fi
+    exit 0
+    ;;
+  post)
+    ;;
+  *)
+    exit 0
+    ;;
+esac
+
+status=0
+if command -v legion_cli >/dev/null 2>&1 && legion_cli graphics-mode apply --help >/dev/null 2>&1; then
+  timeout --kill-after=5s 90s legion_cli graphics-mode apply || status=$?
+fi
+
+restore_vt
+exit "$status"
