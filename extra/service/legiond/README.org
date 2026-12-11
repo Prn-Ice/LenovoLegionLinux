@@ -35,30 +35,43 @@ firmware's own per-mode defaults, which ~legion-laptop~ exports in
 example ~performance:145~ / ~performance:190~), to
 ~/sys/class/powercap/intel-rapl-mmio:0~ (constraints ~long_term~ and
 ~short_term~, both checked before writing) on every power-profile change,
-on resume and with the ~legiond-cpuset.timer~ refresh. Custom mode is left to
-the firmware, which applies the user's custom values itself, on AC. On
-battery the limits are only written when ~bat_pl1~ / ~bat_pl2~ (section
-~cpu_powerlimit~, watts) are set, and then in every power mode, custom
-included: the configured battery limits take precedence there, as the
-firmware has no battery defaults to fall back to. Leave them unset to keep
-custom mode's own values on battery. The option is off by default.
+on resume and with the ~legiond-cpuset.timer~ refresh. On firmware that does
+not publish WMI capability data (so ~cpu_*_powerlimit_defaults~ are absent,
+for example the Legion 5 Pro 16IAH7H / J2CN), per-mode AC fallback limits can
+be set in the ~cpu_powerlimit~ section (~ac_q_pl~, ~ac_b_pl~, ~ac_p_pl~,
+~ac_e_pl~ as ~PL1,PL2~ in watts). When ~/sys/class/powercap/intel-rapl:0~
+(MSR RAPL) is unlocked and lower than the requested target (e.g. J2CN's 75 W
+boot MSR PL1), legiond also raises it to the target so it does not cap the
+MMIO limit; MSR is never lowered, so firmware-managed custom mode is
+unaffected. Custom mode is left to the firmware, which applies the user's
+custom values itself, on AC. On battery the limits are only written when
+~bat_pl1~ / ~bat_pl2~ (section ~cpu_powerlimit~, watts) are set, and then in
+every power mode, custom included: the configured battery limits take
+precedence there, as the firmware has no battery defaults to fall back to.
+Leave them unset to keep custom mode's own values on battery. The option is
+off by default.
 
 Under sustained CPU+GPU load the firmware's policy on Windows switches to
-lower "double" CPU limits once two chassis sensors pass per-mode thresholds,
-leaving power and cooling for the GPU (16IAX10H performance: PL1 145 W → 75 W
-once ~SEN3~ / ~SEN4~ reach 54 / 74 °C). The same can be enabled with the
+lower "double" CPU limits once one or two chassis sensors pass per-mode
+thresholds, leaving power and cooling for the GPU (16IAX10H performance: PL1
+145 W → 75 W once ~SEN3~ / ~SEN4~ reach 54 / 74 °C; 16IAH7H J2CN performance:
+PL1 115 W → 60 W once ~SEN3~ reaches 65 °C). The same can be enabled with the
 ~double_*~ keys of the ~cpu_powerlimit~ section (commented example values for
-the 16IAX10H in ~legiond.ini~): legiond uses the double limits while both
-~double_sensors~ (thermal zone types) are at or above the mode's
-~double_ac_<mode>_temp~ and returns to the single-load defaults once either is
-~double_hysteresis~ degrees below; the check runs on every profile change and
-with each ~legiond-cpuset.timer~ refresh (30 s). On the 16IAX10H the sensors
-stay near 43 °C at idle and pass the performance thresholds after about 40 s
-of combined load, while the CPU sits at its 100–103 °C limit with the GPU at
-150 W.
+both Q7CN and J2CN in ~legiond.ini~): ~double_sensors~ accepts one or two
+thermal zone types, and legiond uses the double limits while all configured
+sensors are at or above the mode's ~double_ac_<mode>_temp~ and returns to the
+single-load limits once any sensor is ~double_hysteresis~ degrees below; the
+check runs on every profile change and with each ~legiond-cpuset.timer~
+refresh (30 s). On the 16IAX10H the sensors stay near 43 °C at idle and pass
+the performance thresholds after about 40 s of combined load, while the CPU
+sits at its 100–103 °C limit with the GPU at 150 W.
 
-Don't run thermald's power-limit control (for example ~thermald --adaptive~,
-which writes its own PL1 to the same MMIO limit) together with
+On firmware whose DPTF data vault uses only firmware ODVP variables and
+temperatures (no Software-OEM conditions, e.g. J2CN), ~thermald --adaptive~
+from a release after 2.5.13 selects the firmware targets natively (including
+raising MSR PL1 and passive thermal trips) and is preferred over
+~cpu_powerlimit_sync~. Don't run thermald's power-limit control (for example
+~thermald --adaptive~, which writes its own limits to RAPL) together with
 ~cpu_powerlimit_sync~: the two would keep overriding each other, at the latest
 on every ~legiond-cpuset.timer~ refresh.
 
@@ -72,29 +85,75 @@ effect there; outside custom mode they can differ from the enforced MMIO
 limit.
 * How it works
 ~legiond~ is divided into two parts, ~legiond~ and ~legiond-ctl~.
-~legiond~ is running as a ~systemd.service~, ~legiond-ctl~ is a bridge between ~legiond-cpuset.service~ and ~legiond-resume.service~ with ~legiond.service~.
+~legiond~ itself has no init-system dependency (it only needs ~libinih~ and standard Linux ~inotify~/Unix sockets), so it can run under systemd, OpenRC, runit, or dinit.
+~legiond-ctl~ is a bridge between the periodic ~cpuset~ task / sleep-resume hook and the running ~legiond~ daemon via [[https://en.wikipedia.org/wiki/Unix_domain_socket][Unix domain socket]].
 
-~legiond-cli~ send request to ~legiond~ via [[https://en.wikipedia.org/wiki/Unix_domain_socket][Unix domain socket]].
-
-~legiond~ also check if power-state or power-profile change and automatically reload the config
+~legiond~ also watches power-state and power-profile files via ~inotify~ and automatically reloads and applies the matching preset.
 
 * Configuration
+Build and install the binaries and default configuration:
 #+begin_src shell
-sudo cp /usr/share/legion_linux/{*.yaml,legiond.ini} /etc/legion_linux/
+make -C extra/service/legiond
+sudo install -Dm755 extra/service/legiond/legiond /usr/bin/legiond
+sudo install -Dm755 extra/service/legiond/legiond-ctl /usr/bin/legiond-ctl
+sudo install -Dm755 extra/service/legiond-cpuset.sh /usr/bin/legiond-cpuset.sh
+sudo install -d /etc/legion_linux
+sudo cp extra/service/legiond.ini extra/service/profiles/*.yaml /etc/legion_linux/
 #+end_src
 
-Edit fancurve profile ~.yaml~ to fit your needs.
-
-Modify ~/etc/legion_linux/legiond.ini~ with your favorate editor.
+Edit fancurve profile ~.yaml~ files and ~/etc/legion_linux/legiond.ini~ to fit your needs.
 
 The GPU tools are located at ~/opt/bin/nvidia-smi~ (nvidia) and
 ~/opt/bin/rocm-smi~ (radeon) by default. If installed elsewhere, override the
 ~nvidia_smi_path~ / ~rocm_smi_path~ options under the ~main~ section of
 ~legiond.ini~.
 
-Enable ~systemd.service~:
+** systemd
 #+begin_src shell
-systemctl enable --now legiond.service legiond-onresume.service legiond-cpuset.timer
+sudo install -Dm644 extra/service/legiond.service /etc/systemd/system/legiond.service
+sudo install -Dm644 extra/service/legiond-onresume.service /etc/systemd/system/legiond-onresume.service
+sudo install -Dm644 extra/service/legiond-cpuset.service /etc/systemd/system/legiond-cpuset.service
+sudo install -Dm644 extra/service/legiond-cpuset.timer /etc/systemd/system/legiond-cpuset.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now legiond.service legiond-onresume.service legiond-cpuset.timer
+#+end_src
+
+** OpenRC (Gentoo, Artix, etc.)
+#+begin_src shell
+sudo install -Dm755 extra/service/legiond.initd /etc/init.d/legiond
+sudo install -Dm755 extra/service/legiond-cpuset.initd /etc/init.d/legiond-cpuset
+# Optional resume hook (for elogind):
+sudo install -Dm755 extra/service/legiond-onresume.sh /lib/elogind/system-sleep/50-legiond.sh
+sudo rc-update add legiond default
+sudo rc-service legiond start
+# Optional periodic CPU/power-limit reapply (every 30s):
+sudo rc-update add legiond-cpuset default
+sudo rc-service legiond-cpuset start
+#+end_src
+
+** runit (Void Linux, Artix, etc.)
+#+begin_src shell
+# Void Linux uses /etc/sv and /var/service (Artix uses /etc/runit/sv and /run/runit/service)
+sudo install -Dm755 extra/service/runit/legiond/run /etc/sv/legiond/run
+sudo install -Dm755 extra/service/runit/legiond-cpuset/run /etc/sv/legiond-cpuset/run
+# Optional resume hook (Void zzz or elogind):
+sudo install -Dm755 extra/service/legiond-onresume.sh /etc/zzz.d/resume/50-legiond.sh
+sudo ln -s /etc/sv/legiond /var/service/
+# Optional periodic CPU/power-limit reapply:
+sudo ln -s /etc/sv/legiond-cpuset /var/service/
+#+end_src
+
+** dinit (Artix, Chimera Linux, etc.)
+#+begin_src shell
+sudo install -Dm644 extra/service/dinit/legiond /etc/dinit.d/legiond
+sudo install -Dm644 extra/service/dinit/legiond-cpuset /etc/dinit.d/legiond-cpuset
+# Optional resume hook (elogind):
+sudo install -Dm755 extra/service/legiond-onresume.sh /lib/elogind/system-sleep/50-legiond.sh
+sudo dinitctl enable legiond
+sudo dinitctl start legiond
+# Optional periodic CPU/power-limit reapply:
+sudo dinitctl enable legiond-cpuset
+sudo dinitctl start legiond-cpuset
 #+end_src
 * ~TODO~
 - [X] fancurve control

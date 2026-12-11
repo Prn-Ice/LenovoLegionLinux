@@ -1784,46 +1784,45 @@ issue #257):
   `VPC2004`).
 - EC RAM window: `ERAX` is mapped at `0xFF00D400` (with `ECB2` at
   `0xFF00D520`), not `0xFE00D400`.
-- Fan curve & `fan_unlock` (pending hardware validation):
-  - The v0 EC fan curve (`0xC535`) reads size 0 and `minifancurve`
-    (`0xC536`) is invalid, so `access_method_fancurve` stays
-    `ACCESS_METHOD_NO_ACCESS` until an `ecmemory`/`ecmemoryram` dump
-    confirms whether an IdeaPad-style 8-point EC table (`ACCESS_METHOD_EC2`)
-    exists in `0xC550..0xC5DF` (as on its AMD twin `FCCN` and `8JCN`).
-  - `WMAA(0x0C)` returns `Zero`, while `WMAA(0x0D)` invokes
-    `NCMD(0x59, 0x77)` (on) / `NCMD(0x59, 0x76)` (off) and `WMAA(0x14)`
-    returns `FCST & 1` (`0xC439`), matching `8JCN` and `KWCN54WW`.
-    `has_fan_unlock` remains `false` until hardware testing verifies
-    whether the EC firmware acts on `NCMD(0x59, 0x77)` or ignores it.
+- Fan unlock (`WMAA 0x0D`): validated on both EGCN34WW (3400/3200 ->
+  6100/5900 RPM, ~2 min smooth decay after disable) and EGCN41WW
+  (2800/2600 -> 6900/6400 RPM, ~4.5-5 min smooth decay after disable) in
+  issue #257, including directly via the driver's `fan_unlock` sysfs
+  attribute on EGCN41WW. `WMAA(0x14)` (`FCST & 1`) remains `0x0`
+  regardless of state on both BIOS versions, so `has_fan_unlock = true`
+  is enabled with `has_fan_unlock_readback = false` (reads return the
+  cached driver state; go by fan RPM for live status). During a cool/idle
+  run on EGCN41WW (CPU 34-43 °C), the fans ramped down to 0 RPM below
+  ~40 °C and restarted at point 2 (1600/1400 RPM), confirming the EC2
+  table's point 1 (`0` RPM <= 40 °C) is honored.
+- Fan curve (`ACCESS_METHOD_EC2`): the EGCN34WW and EGCN41WW
+  `ecmemory`/`ecmemoryram` dumps match the IdeaPad 8-point EC fan table
+  (`0xC550`/`0xC590` CPU step-up/down temps, `0xC5C0`/`0xC5D0` GPU
+  temps, `0xC5A0`/`0xC5A8` fan 1/2 speeds in x100 RPM, `0xC5B6` active
+  point). Reading the 8-point curve is enabled by default. On EGCN41WW
+  (in WMI powermode 3), writes tested with `allow_unvalidated_fancurve=1`
+  did **not** persist: `ec_write_fancurve_ideapad()` read back the new
+  speed immediately (`Writing fan1: 20; reading fan1: 20`), confirming
+  the EC RAM write succeeded, but the EC firmware restored the stock
+  table (`0xC550..0xC5DF`) before the next userspace read (both
+  `pwm1_auto_point2_temp` and `pwm1_auto_point2_pwm` reverted). Writes
+  therefore stay gated behind `fancurve_write_unvalidated = true`
+  (read-only by default; `-EPERM` without `allow_unvalidated_fancurve=1`).
 
 Verification on EGCN hardware:
 
 ```bash
 sudo dmesg | grep -i legion
 sensors                                       # legion_hwmon: fan1, fan2, CPU/GPU temps
-sudo cat /sys/kernel/debug/legion/fancurve    # verify ACPI CFG=0, rapidcharge=0, EC/ACPI/WMI RPM match
-sudo xxd /sys/kernel/debug/legion/ecmemory    # check 0xC550..0xC5DF for IdeaPad EC2 fan table
-sudo xxd /sys/kernel/debug/legion/ecmemoryram # check 0xFF00D400..0xFF00D6FF matches ecmemory
+sudo cat /sys/kernel/debug/legion/fancurve    # verify 8-point EC2 fan table, ACPI CFG=0, rapidcharge=0
+sudo legion_cli fan-unlock-enable             # ~6100-6900 RPM on EGCN34WW/EGCN41WW
+sudo legion_cli fan-unlock-disable            # smooth decay (~2-5 min back to auto)
 ```
 
-To test `WMAA(0x0D)` reversibly (requires `acpi_call`):
-
-```bash
-# Read live FCST bit (0x14) and fan RPMs (0x08/0x09) before:
-echo '\_SB.GZFD.WMAA 0 0x14 0' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-echo '\_SB.GZFD.WMAA 0 0x08 0' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-echo '\_SB.GZFD.WMAA 0 0x09 0' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-
-# Enable (calls NCMD(0x59, 0x77)), wait ~10 s, re-read 0x14 / 0x08 / 0x09:
-echo '\_SB.GZFD.WMAA 0 0x0D 1' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-sleep 10
-echo '\_SB.GZFD.WMAA 0 0x14 0' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-echo '\_SB.GZFD.WMAA 0 0x08 0' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-echo '\_SB.GZFD.WMAA 0 0x09 0' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-
-# Revert (calls NCMD(0x59, 0x76)):
-echo '\_SB.GZFD.WMAA 0 0x0D 0' | sudo tee /proc/acpi/call && sudo cat /proc/acpi/call
-```
+EC2 fan-curve writes remain gated behind `allow_unvalidated_fancurve=1`
+(read-only by default; verified `-EPERM` without the parameter, and
+writes in powermode 3 on EGCN41WW are immediately overwritten back to
+stock by the EC).
 
 ## Legion Pro 5 16ARX8 (82WM, LPCN)
 
