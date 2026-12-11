@@ -185,6 +185,14 @@ To schedule the switch for restart directly, run
 restart. The CLI saves the request. The startup unit applies it before sign-in.
 Run `sudo legion_cli graphics-mode set hybrid` to cancel a pending switch.
 
+To always start in integrated graphics only on every boot (even after switching
+to Hybrid during a session), run
+`sudo legion_cli graphics-mode boot-default hybrid-igpu-only`. Run
+`sudo legion_cli graphics-mode boot-default keep` to keep whichever mode was
+last active. The boot-default policy applies on startup (`LEGION_GRAPHICS_APPLY_TRIGGER=boot`)
+before sign-in, skips hibernate resume so running sessions keep their current
+mode, and skips Discrete mode.
+
 The [systemd unit](../extra/service/legion-graphics.service) runs
 `legion_cli graphics-mode apply` at boot. It waits for NVIDIA to enter D3cold
 and uses `lsof` to check for open device files before asking the firmware to

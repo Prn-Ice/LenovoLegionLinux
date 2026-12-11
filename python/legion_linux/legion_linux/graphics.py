@@ -30,6 +30,11 @@ class Mode(str, Enum):
     DISCRETE = "discrete"
 
 
+class BootDefault(str, Enum):
+    IGPU_ONLY = "hybrid-igpu-only"
+    KEEP = "keep"
+
+
 IGPU_MODES = (Mode.HYBRID, Mode.IGPU_ONLY, Mode.AUTO)
 
 
@@ -46,6 +51,7 @@ class GraphicsMode:
         self.sysfs = sysfs
         self.devices = devices
         self.pending = state / "igpu-only-request"
+        self.boot_default = state / "boot-default"
         self.mounts = mounts
         self.boot = GraphicsBoot()
 
@@ -119,6 +125,8 @@ class GraphicsMode:
                 "attached" if display and all((device / "driver").is_symlink() for device in functions) else "partial"
             )
         supported = self._supports_igpu_disconnect()
+        boot_status = self.boot.status(supported, which=shutil.which)
+        boot_status["always_start_igpu_only"] = self._always_start_igpu_only()
         return {
             "schema_version": 2,
             "live_igpu_switch": supported,
@@ -126,8 +134,14 @@ class GraphicsMode:
             "pending_mode": Mode.IGPU_ONLY.value if self.pending.is_file() else None,
             "dgpu_state": state,
             "available_modes": [mode.value for mode in self.choices()],
-            "boot_support": self.boot.status(supported, which=shutil.which),
+            "boot_support": boot_status,
         }
+
+    def _always_start_igpu_only(self):
+        try:
+            return self.boot_default.read_text(encoding="ascii").strip() == BootDefault.IGPU_ONLY.value
+        except FileNotFoundError:
+            return False
 
     def _supports_igpu_disconnect(self):
         dmi = self.sysfs / "class/dmi/id"
@@ -146,9 +160,7 @@ class GraphicsMode:
         with self._lock_request():
             if action == BootSupportAction.ENABLE:
                 self._check_model()
-                unavailable = self.boot.status(
-                    True, which=shutil.which, require_system_lsof=True
-                )["setup_unavailable"]
+                unavailable = self.boot.status(True, which=shutil.which, require_system_lsof=True)["setup_unavailable"]
                 if unavailable == "missing-systemd":
                     raise RuntimeError("Graphics boot support requires systemd.")
                 if unavailable == "missing-lsof":
@@ -156,9 +168,21 @@ class GraphicsMode:
                 self.boot.configure(enable=True)
             elif action == BootSupportAction.DISABLE:
                 self.boot.configure(enable=False)
-            if not self.boot.enabled() and self.pending.is_file():
-                self.pending.unlink()
+            if not self.boot.enabled():
+                self.pending.unlink(missing_ok=True)
+                self.boot_default.unlink(missing_ok=True)
             self.boot.reload()
+
+    def set_boot_default(self, policy):
+        with self._lock_request():
+            if policy == BootDefault.IGPU_ONLY:
+                self._check_model()
+                request = self.boot_default.with_suffix(".tmp")
+                request.write_text(f"{BootDefault.IGPU_ONLY.value}\n", encoding="ascii")
+                request.replace(self.boot_default)
+                return "Always start in iGPU-only mode is enabled."
+            self.boot_default.unlink(missing_ok=True)
+            return "Always start in iGPU-only mode is disabled."
 
     @staticmethod
     def _check_attached(functions):
@@ -441,6 +465,7 @@ class GraphicsMode:
     def apply(self):
         with self._lock_request():
             selected = self.selected()
+            trigger = os.environ.get("LEGION_GRAPHICS_APPLY_TRIGGER", "").strip().lower()
             if self.pending.is_file():
                 if self.pending.read_text(encoding="ascii").strip() == self._boot_id():
                     return "iGPU-only is scheduled for the next boot."
@@ -450,6 +475,8 @@ class GraphicsMode:
                 self.pending.unlink()
             elif selected == Mode.IGPU_ONLY:
                 self._detach(select=False)
+            elif selected == Mode.HYBRID and trigger == "boot" and self._always_start_igpu_only():
+                self._detach(select=True)
             else:
                 return "The selected graphics mode does not need a startup disconnect."
             return "NVIDIA graphics and audio are disconnected."
