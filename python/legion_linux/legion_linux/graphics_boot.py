@@ -167,17 +167,21 @@ class GraphicsBoot:
         if enable:
             self.link.parent.mkdir(parents=True, exist_ok=True)
             self.sleep_hook.parent.mkdir(parents=True, exist_ok=True)
-            if not self._owns_unit():
-                template = Path(__file__).with_name(UNIT_NAME).read_text(encoding="ascii")
-                self._write_atomic(self.unit, OWNER + template, 0o644)
+            unit_content = OWNER + Path(__file__).with_name(UNIT_NAME).read_text(encoding="ascii")
+            if not self._owns_unit() or self.unit.read_text(encoding="ascii", errors="replace") != unit_content:
+                self._write_atomic(self.unit, unit_content, 0o644)
             if not self.link.is_symlink():
                 self.link.symlink_to(Path("..", UNIT_NAME))
-            if not self._owns_sleep_hook():
-                template = Path(__file__).with_name(SLEEP_TEMPLATE_NAME).read_text(encoding="ascii")
-                shebang, rest = template.split("\n", 1)
-                if shebang != "#!/bin/sh":
-                    raise RuntimeError(f"Unexpected sleep hook shebang: {shebang}.")
-                self._write_atomic(self.sleep_hook, f"{shebang}\n{OWNER}{rest}", 0o755)
+            hook_template = Path(__file__).with_name(SLEEP_TEMPLATE_NAME).read_text(encoding="ascii")
+            shebang, rest = hook_template.split("\n", 1)
+            if shebang != "#!/bin/sh":
+                raise RuntimeError(f"Unexpected sleep hook shebang: {shebang}.")
+            hook_content = f"{shebang}\n{OWNER}{rest}"
+            if (
+                not self._owns_sleep_hook()
+                or self.sleep_hook.read_text(encoding="ascii", errors="replace") != hook_content
+            ):
+                self._write_atomic(self.sleep_hook, hook_content, 0o755)
         else:
             if self._owns_unit():
                 if self.link.is_symlink():

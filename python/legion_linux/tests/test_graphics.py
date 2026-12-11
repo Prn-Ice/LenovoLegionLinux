@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from legion_linux import legion_cli
-from legion_linux.graphics import GraphicsMode, LiveSwitchBlocked, LiveSwitchIncomplete, Mode
+from legion_linux.graphics import BootDefault, GraphicsMode, LiveSwitchBlocked, LiveSwitchIncomplete, Mode
 from legion_linux.graphics_boot import BootSupportAction, GraphicsBoot, OWNER, UNIT_NAME
 
 
@@ -755,6 +755,106 @@ class GraphicsModeTest(unittest.TestCase):
         self.assertEqual(writes, [("igpumode", 1), ("notify_dgpu", 1)])
         self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
 
+    def test_boot_default_status_and_cli_roundtrip(self):
+        self.assertFalse(self.graphics.status()["boot_support"]["always_start_igpu_only"])
+        for policy, expected in (("hybrid-igpu-only", True), ("keep", False)):
+            with (
+                patch("sys.argv", ["legion_cli", "graphics-mode", "boot-default", policy]),
+                patch.object(legion_cli, "GraphicsMode", return_value=self.graphics),
+                redirect_stdout(StringIO()),
+            ):
+                self.assertEqual(legion_cli.main(), 0)
+            self.assertEqual(self.graphics.status()["boot_support"]["always_start_igpu_only"], expected)
+
+    def test_boot_default_requires_root_and_verified_model(self):
+        with (
+            patch("legion_linux.graphics.os.geteuid", return_value=1000),
+            self.assertRaisesRegex(RuntimeError, "as root"),
+        ):
+            self.graphics.set_boot_default(BootDefault.IGPU_ONLY)
+        self.assertFalse(self.graphics.status()["boot_support"]["always_start_igpu_only"])
+
+        self.write(self.root / "class/dmi/id/product_name", "other")
+        with self.assertRaisesRegex(RuntimeError, "verified on the Legion Slim 7"):
+            self.graphics.set_boot_default(BootDefault.IGPU_ONLY)
+
+    def test_apply_enforces_boot_default_only_on_boot_trigger(self):
+        self.write(self.legion / "igpumode", 0)
+        gpu, audio = self.add_nvidia()
+        self.graphics.set_boot_default(BootDefault.IGPU_ONLY)
+
+        with (
+            patch.dict(os.environ, {"LEGION_GRAPHICS_APPLY_TRIGGER": "resume"}, clear=False),
+            patch.object(self.graphics, "_write") as write,
+        ):
+            self.assertEqual(self.graphics.apply(), "The selected graphics mode does not need a startup disconnect.")
+        write.assert_not_called()
+
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch.object(self.graphics, "_write") as write,
+        ):
+            os.environ.pop("LEGION_GRAPHICS_APPLY_TRIGGER", None)
+            self.assertEqual(self.graphics.apply(), "The selected graphics mode does not need a startup disconnect.")
+        write.assert_not_called()
+
+        actual_write = self.graphics._write
+
+        def firmware_write(attribute, value):
+            actual_write(attribute, value)
+            os.rename(gpu, self.root / "removed-gpu")
+            os.rename(audio, self.root / "removed-audio")
+
+        with (
+            patch.dict(os.environ, {"LEGION_GRAPHICS_APPLY_TRIGGER": "boot"}, clear=False),
+            patch("legion_linux.graphics.time.sleep"),
+            patch.object(self.graphics, "_check_clients"),
+            patch.object(self.graphics, "_write", side_effect=firmware_write) as write,
+        ):
+            self.assertEqual(self.graphics.apply(), "NVIDIA graphics and audio are disconnected.")
+        write.assert_called_once_with("igpumode", 1)
+        self.assertEqual(self.graphics.selected(), Mode.IGPU_ONLY)
+        self.assertEqual(self.graphics.status()["dgpu_state"], "detached")
+
+    def test_apply_boot_trigger_skips_discrete_mode(self):
+        self.write(self.legion / "gsync", 0)
+        self.write(self.legion / "igpumode", 0)
+        self.graphics.set_boot_default(BootDefault.IGPU_ONLY)
+
+        with (
+            patch.dict(os.environ, {"LEGION_GRAPHICS_APPLY_TRIGGER": "boot"}, clear=False),
+            patch.object(self.graphics, "_write") as write,
+        ):
+            self.assertEqual(self.graphics.apply(), "The selected graphics mode does not need a startup disconnect.")
+        write.assert_not_called()
+
+    def test_removing_last_boot_installation_clears_boot_default(self):
+        boot = self.graphics.boot
+        with (
+            patch.object(boot, "_check_local_paths"),
+            patch.object(boot, "status", return_value={"setup_unavailable": None}),
+            patch.object(boot, "reload"),
+        ):
+            self.graphics.configure_boot_support(BootSupportAction.ENABLE)
+            self.graphics.set_boot_default(BootDefault.IGPU_ONLY)
+            self.assertTrue(self.graphics.status()["boot_support"]["always_start_igpu_only"])
+            self.graphics.configure_boot_support(BootSupportAction.DISABLE)
+        self.assertFalse(self.graphics.boot_default.exists())
+        self.assertFalse(self.graphics.status()["boot_support"]["always_start_igpu_only"])
+
+    def test_boot_support_enable_upgrades_owned_unit_and_sleep_hook(self):
+        boot = self.graphics.boot
+        self.write(boot.unit, f"{OWNER}[Unit]\nDescription=Old\n")
+        self.write(boot.sleep_hook, f"#!/bin/sh\n{OWNER}echo old\n")
+        with (
+            patch.object(boot, "_check_local_paths"),
+            patch.object(boot, "status", return_value={"setup_unavailable": None}),
+            patch.object(boot, "reload"),
+        ):
+            self.graphics.configure_boot_support(BootSupportAction.ENABLE)
+        self.assertIn("Environment=LEGION_GRAPHICS_APPLY_TRIGGER=boot", boot.unit.read_text(encoding="ascii"))
+        self.assertIn("LEGION_GRAPHICS_APPLY_TRIGGER=resume", boot.sleep_hook.read_text(encoding="ascii"))
+
 
 class SleepHookTest(unittest.TestCase):
     HOOK_PATH = Path(__file__).resolve().parents[1] / "legion_linux/legion-graphics-sleep"
@@ -812,7 +912,7 @@ class SleepHookTest(unittest.TestCase):
             "legion_cli",
             'printf "legion_cli %s\\n" "$*" >> "$TEST_LOG"\n'
             'if [ "$*" = "graphics-mode apply --help" ] || [ "$*" = "graphics-mode apply" ]; then exit 0; fi\n'
-            'exit 1',
+            "exit 1",
         )
         self.install_stub("chvt", 'printf "chvt %s\\n" "$*" >> "$TEST_LOG"')
         self.install_stub("busctl", 'printf "busctl %s\\n" "$*" >> "$TEST_LOG"')
@@ -887,7 +987,7 @@ class SleepHookTest(unittest.TestCase):
             "legion_cli",
             'printf "legion_cli %s\\n" "$*" >> "$TEST_LOG"\n'
             'if [ "$*" = "graphics-mode apply" ]; then exit 42; fi\n'
-            'exit 0',
+            "exit 0",
         )
         self.install_stub("chvt", 'printf "chvt %s\\n" "$*" >> "$TEST_LOG"')
 
@@ -936,6 +1036,21 @@ class SleepHookTest(unittest.TestCase):
         pre = self.run_hook("pre")
         self.assertEqual(pre.returncode, 0, pre.stderr)
         self.assertEqual(self.power_disk.read_text(encoding="ascii"), "platform\n")
+
+    def test_post_passes_resume_trigger_to_legion_cli(self):
+        self.install_stub(
+            "legion_cli",
+            'printf "trigger=%s args=%s\\n" "${LEGION_GRAPHICS_APPLY_TRIGGER:-unset}" "$*" >> "$TEST_LOG"',
+        )
+        post = self.run_hook("post")
+        self.assertEqual(post.returncode, 0, post.stderr)
+        self.assertEqual(
+            self.log_file.read_text(encoding="ascii").splitlines(),
+            [
+                "trigger=unset args=graphics-mode apply --help",
+                "trigger=resume args=graphics-mode apply",
+            ],
+        )
 
     def test_pre_preserves_power_disk_for_hybrid_sleep(self):
         self.power_disk.write_text("suspend\n", encoding="ascii")

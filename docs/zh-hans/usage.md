@@ -174,6 +174,12 @@ echo balanced-performance > /sys/firmware/acpi/platform_profile
 启动单元会在登录前应用该模式。运行 `sudo legion_cli graphics-mode set hybrid`
 可以取消待执行的切换。
 
+如果希望每次开机都默认进入纯核显模式（即使在本次会话中切回了混合模式），可运行
+`sudo legion_cli graphics-mode boot-default hybrid-igpu-only`。运行
+`sudo legion_cli graphics-mode boot-default keep` 可恢复为保留上次使用的模式。
+该默认策略仅在系统启动时（`LEGION_GRAPHICS_APPLY_TRIGGER=boot`）于登录前生效，
+休眠恢复时不会强行切换当前会话的模式，也会跳过独显直连模式。
+
 [systemd 单元](../../extra/service/legion-graphics.service)会在启动时运行
 `legion_cli graphics-mode apply`。它会等待 NVIDIA 进入 D3cold，并通过 `lsof`
 检查设备文件的占用情况，再请求固件断开 NVIDIA。如果 NVIDIA 在后续启动时重新出现，

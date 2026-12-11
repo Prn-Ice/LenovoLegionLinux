@@ -105,7 +105,7 @@ esac
 
 status=0
 if command -v legion_cli >/dev/null 2>&1 && legion_cli graphics-mode apply --help >/dev/null 2>&1; then
-  timeout --kill-after=5s 90s legion_cli graphics-mode apply || status=$?
+  LEGION_GRAPHICS_APPLY_TRIGGER=resume timeout --kill-after=5s 90s legion_cli graphics-mode apply || status=$?
 fi
 
 restore_vt
