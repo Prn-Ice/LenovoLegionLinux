@@ -84,6 +84,7 @@
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("johnfan");
 MODULE_DESCRIPTION("Lenovo Legion laptop extras");
+MODULE_SOFTDEP("pre: ideapad_laptop lenovo_wmi_gamezone lenovo_wmi_other lenovo_wmi_events lenovo_wmi_capdata");
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 MODULE_IMPORT_NS("EFIVAR");
@@ -114,6 +115,18 @@ module_param(enable_platformprofile, bool, 0440);
 MODULE_PARM_DESC(
 	enable_platformprofile,
 	"Enable the platform profile sysfs API to read and write the power mode.");
+
+static bool force_platformprofile;
+module_param(force_platformprofile, bool, 0440);
+MODULE_PARM_DESC(
+	force_platformprofile,
+	"Force registering legion_laptop's platform profile even when mainline lenovo-wmi-gamezone is enabled.");
+
+static bool bind_gamezone_wmi;
+module_param(bind_gamezone_wmi, bool, 0440);
+MODULE_PARM_DESC(
+	bind_gamezone_wmi,
+	"Force binding GameZone/fan event WMI devices even when mainline lenovo-wmi drivers are enabled.");
 
 static bool allow_unvalidated_fancurve;
 module_param(allow_unvalidated_fancurve, bool, 0440);
@@ -1252,6 +1265,12 @@ static const struct model_config model_nmcn = {
 	.fanfullspeed_requires_custom_powermode = true,
 	.skip_ic_temp = true,
 	.skip_fan_maxspeed = true,
+	/* v0 fan target bytes 0xC600/0xC601 read 0x01 regardless of fan
+	 * speed on 83DG (EC 0x5507, issue #692; 0xC600..0xC603 dumped in
+	 * #676 as 01 01 01 01), so fan1_target/fan2_target report a
+	 * constant 100; hide them like model_n0cn.
+	 */
+	.skip_fan_target = true,
 	.has_fancurve_defaults = true,
 	.acpi_check_dev = false,
 	.ramio_physical_start = 0xFE0B0400,
@@ -1656,9 +1675,65 @@ static const struct model_config model_lpcn = {
 	 * levels (FAN_SPEED_UNIT_LEVEL); in custom mode a written 1..10
 	 * table drove both fans to the level-2 ladder RPM on that unit.
 	 * Other LPCN BIOSes are untested, so writes still need
-	 * allow_unvalidated_fancurve (fancurve_write_unvalidated).
+	 * allow_unvalidated_fancurve (fancurve_write_unvalidated). The one
+	 * validated exception is 82WS (LPCN47WW), which uses the dedicated
+	 * model_lpcn_82ws below; keep the two configs in sync.
 	 */
 	.fancurve_write_unvalidated = true
+};
+
+static const struct model_config model_lpcn_82ws = {
+	.registers = &ec_register_offsets_v0,
+	.check_embedded_controller_id = true,
+	.embedded_controller_id = 0x5507,
+	.memoryio_physical_ec_start = 0xC400,
+	.memoryio_size = 0x300,
+	.has_minifancurve = false,
+	.has_custom_powermode = true,
+	.access_method_powermode = ACCESS_METHOD_WMI,
+	.access_method_keyboard = ACCESS_METHOD_WMI,
+	.access_method_fanspeed = ACCESS_METHOD_WMI3,
+	.access_method_temperature = ACCESS_METHOD_WMI3,
+	.access_method_fancurve = ACCESS_METHOD_WMI3,
+	.access_method_fanfullspeed = ACCESS_METHOD_WMI3,
+	.access_method_powerlimits = ACCESS_METHOD_WMI3,
+	/* Fan Method GZFD.WMB2 implements only ids 5/6 (fan table), so
+	 * Fan_Get/Set_MaxSpeed (ids 3/4) do not exist -> skip_fan_maxspeed.
+	 * Other Method 0x05010000 is the CPU socket temp (CPUS), not an IC
+	 * sensor, and WMI3 has no IC temp -> skip_ic_temp.
+	 */
+	.skip_fan_maxspeed = true,
+	.skip_ic_temp = true,
+	.acpi_check_dev = true,
+	.ramio_physical_start = 0xFE0B0400,
+	.ramio_size = 0x600,
+	.acpi_paths = {
+		[ACPI_PATH_STA] = "\\_SB.PCI0.LPC0.EC0.VPC0._STA",
+		[ACPI_PATH_CFG] = "\\_SB.PCI0.LPC0.EC0.VPC0._CFG",
+		[ACPI_PATH_READ_RAPIDCHARGE] = "\\_SB.PCI0.LPC0.EC0.VPC0.GBMD",
+		[ACPI_PATH_WRITE_RAPIDCHARGE] = "\\_SB.PCI0.LPC0.EC0.VPC0.SBMC",
+	},
+	/* max-power (the "extreme" platform_profile choice) cuts power
+	 * instantly on this EC (hard power-off, no shutdown sequence) instead
+	 * of raising limits like on other has_extreme_powermode models, so
+	 * keep it out of platform_profile's choices entirely.
+	 */
+	.has_extreme_powermode = false,
+	/* WMI3 fancurve writes only transmit per-point speed1 (see
+	 * wmi_write_fancurve_custom): temperature thresholds, fan2 speed
+	 * and accel/decel have no WMI backing and never persist. Expose
+	 * only the speed attributes so userspace does not write (and the
+	 * GUI/CLI does not crash on) fields the firmware drops.
+	 */
+	.wmi_fancurve_speed_only = true,
+	/* 82WS (Legion Pro 7 16ARX8H) with BIOS LPCN47WW: a level write was
+	 * validated on this hardware (2026-12-22, loaded with
+	 * allow_unvalidated_fancurve=1): the table applied and read back
+	 * (levels 1,6,8,9,10,10..), both fans followed the WQA3 ladder and
+	 * no power event occurred. Only the write gate differs from
+	 * model_lpcn; every other field must stay in sync with it.
+	 */
+	.fancurve_write_unvalidated = false
 };
 
 static const struct model_config model_kfcn = {
@@ -2331,6 +2406,49 @@ static const struct model_config model_t2cn = {
 	.skip_ioport_light = true,
 	.acpi_paths = { [ACPI_PATH_STA] = "\\_SB.PCI0.LPC0.EC0.VPC0._STA",
 			[ACPI_PATH_CFG] = "\\_SB.PCI0.LPC0.EC0.VPC0._CFG" },
+	.has_fancurve_defaults = true
+};
+
+// Legion 5 15IPH11 (83RW, BIOS T4CN47WW, EC 0x5509): same GZFD fan
+// firmware as the 83Q7 (T2CN, issue #504) - WMAB 5/6 -> GFAN/SFAN with ten
+// shared levels and live-mode FNT ladders for custom writes, WMAE fan RPM
+// from FA1S/FA2S. WMAB has no max-speed methods 3/4 and no validated
+// target-read registers, so hide those attributes. The DSDT puts VPC0 at
+// \_SB.PC00.LPCB.EC0, not the PCI0.LPC0 path used by model_t2cn, so give it
+// its own ACPI paths. Keyboard backlight and minifancurve/controller-lock are
+// unavailable on this firmware as well. WMAE DEV 5/FEA 1 (feature 0x05010000)
+// returns a constant Zero in the DSDT, so the IC temperature sensor is not
+// implemented: hide hwmon temp3. Custom and default-table writes are enabled.
+static const struct model_config model_t4cn = {
+	.registers = &ec_register_offsets_loq_v1,
+	.check_embedded_controller_id = true,
+	.embedded_controller_id = 0x5509,
+	.memoryio_physical_ec_start = 0xC400,
+	.memoryio_size = 0x300,
+	.has_minifancurve = false,
+	.has_custom_powermode = true,
+	.has_extreme_powermode = true,
+	.skip_ic_temp = true,
+	.access_method_powermode = ACCESS_METHOD_WMI,
+	.access_method_keyboard = ACCESS_METHOD_NO_ACCESS,
+	.access_method_fanspeed = ACCESS_METHOD_WMI3,
+	.access_method_temperature = ACCESS_METHOD_WMI3,
+	.access_method_fancurve = ACCESS_METHOD_WMI3,
+	.access_method_fanfullspeed = ACCESS_METHOD_WMI3,
+	.acpi_check_dev = false,
+	.ramio_physical_start = 0xFE0B0F00,
+	.ramio_size = 0x600,
+	.skip_ylogo_light = true,
+	.skip_ioport_light = true,
+	.acpi_paths = { [ACPI_PATH_STA] = "\\_SB.PC00.LPCB.EC0.VPC0._STA",
+			[ACPI_PATH_CFG] = "\\_SB.PC00.LPCB.EC0.VPC0._CFG",
+			[ACPI_PATH_READ_RAPIDCHARGE] =
+				"\\_SB.PC00.LPCB.EC0.VPC0.GBMD",
+			[ACPI_PATH_WRITE_RAPIDCHARGE] =
+				"\\_SB.PC00.LPCB.EC0.VPC0.SBMC" },
+	.skip_oc_controls = true,
+	.skip_fan_target = true,
+	.skip_fan_maxspeed = true,
 	.has_fancurve_defaults = true
 };
 
@@ -3127,7 +3245,8 @@ static const struct model_config model_lycn_82xt = {
 	.wmi_fancurve_speed_only = true,
 	.skip_lockfancontroller = true,
 };
-// LOQ 15IAX9E
+// LOQ 15IAX9E (83LK): WMI3 level table (F9F0..F9F9), levels 1..10. Level
+// writes confirmed on Q8CN22WW.
 static const struct model_config model_q8cn = {
 	.registers = &ec_register_offsets_loq_v0,
 	.check_embedded_controller_id = true,
@@ -3149,7 +3268,8 @@ static const struct model_config model_q8cn = {
 	.ramio_size = 0x600,
 	.acpi_paths = { [ACPI_PATH_STA] = "\\_SB.PC00.LPCB.EC0.VPC0._STA",
 			[ACPI_PATH_CFG] = "\\_SB.PC00.LPCB.EC0.VPC0._CFG" },
-	.has_fancurve_defaults = false
+	.has_fancurve_defaults = false,
+	.wmi_fancurve_speed_only = true
 };
 
 static const struct model_config model_secn = {
@@ -4017,6 +4137,18 @@ static const struct dmi_system_id optimistic_allowlist[] = {
 		.driver_data = (void *)&model_g8cn
 	},
 	{
+		// Legion Pro 7 16ARX8H (82WS): fan curve level writes were
+		// validated on LPCN47WW (see model_lpcn_82ws); every other
+		// LPCN BIOS stays on the gated config below.
+		.ident = "82WS-LPCN47WW",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "82WS"),
+			DMI_MATCH(DMI_BIOS_VERSION, "LPCN47WW"),
+		},
+		.driver_data = (void *)&model_lpcn_82ws
+	},
+	{
 		// e.g. Legion Pro 5 2023 or R9000P
 		.ident = "LPCN",
 		.matches = {
@@ -4290,6 +4422,18 @@ static const struct dmi_system_id optimistic_allowlist[] = {
 			DMI_MATCH(DMI_BIOS_VERSION, "T3CN"),
 		},
 		.driver_data = (void *)&model_t2cn
+	},
+	{
+		// Legion 5 15IPH11 (83RW, BIOS T4CN47WW, EC 0x5509): same
+		// WMI3 shared-level fan table and WMI sensors as the 83Q7
+		// (T2CN, issue #504), but VPC0 lives at PC00.LPCB.EC0.
+		.ident = "T4CN",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "83RW"),
+			DMI_MATCH(DMI_BIOS_VERSION, "T4CN"),
+		},
+		.driver_data = (void *)&model_t4cn
 	},
 	{
 		// e.g. Legion 5 15IRX10 (83LY)
@@ -6038,6 +6182,7 @@ struct legion_private {
 #else
 	struct platform_profile_handler platform_profile_handler;
 #endif
+	bool platform_profile_registered;
 
 	struct light kbd_bl;
 	struct light ylogo_light;
@@ -6668,6 +6813,7 @@ wmi_fancurve_speed_unit(const struct model_config *model)
 	       model == &model_qncn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_rxcn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_s2cn	 ? FAN_SPEED_UNIT_LEVEL :
+	       model == &model_s9cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_recn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_recn_83f6 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_rycn	 ? FAN_SPEED_UNIT_LEVEL :
@@ -6677,6 +6823,7 @@ wmi_fancurve_speed_unit(const struct model_config *model)
 	       model == &model_r8cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_sucn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_t2cn	 ? FAN_SPEED_UNIT_LEVEL :
+	       model == &model_t4cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_nscn_83fd ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_m3cn_8227 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_lycn_82xt ? FAN_SPEED_UNIT_LEVEL :
@@ -6685,10 +6832,12 @@ wmi_fancurve_speed_unit(const struct model_config *model)
 	       model == &model_uacn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_m2cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_lpcn	 ? FAN_SPEED_UNIT_LEVEL :
+	       model == &model_lpcn_82ws ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_m0cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_m1cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_nrcn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_nmcn	 ? FAN_SPEED_UNIT_LEVEL :
+	       model == &model_q8cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_jycn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_n0cn	 ? FAN_SPEED_UNIT_LEVEL :
 					   FAN_SPEED_UNIT_PERCENT;
@@ -6999,8 +7148,9 @@ static int wmi_fancurve_mode(struct legion_private *priv);
  */
 static bool wmi_sfan_uses_thermal_mode(const struct model_config *conf)
 {
-	return conf == &model_t2cn || conf == &model_nscn_83fd ||
-	       conf == &model_r8cn || m1cn48ww_fan_table(conf);
+	return conf == &model_t2cn || conf == &model_t4cn ||
+	       conf == &model_nscn_83fd || conf == &model_r8cn ||
+	       m1cn48ww_fan_table(conf);
 }
 
 /*
@@ -7070,6 +7220,31 @@ enum legion_wmi_powermode {
 	LEGION_WMI_POWERMODE_CUSTOM = 255,
 	LEGION_WMI_POWERMODE_MAX_POWER = 224
 };
+
+/*
+ * Reproduce the T4CN INIF manufacturer default curve. Its DSDT caps the
+ * generated levels at SOU3 of the requested mode's FNT0 row: quiet 5,
+ * balanced 7, performance 9 and custom/extreme 10. These are default-
+ * generation caps, not EC-enforced maxima: levels 1..10 remain valid FNS
+ * indices, while SFAN does not range-check higher indices. Default resets
+ * use the requested mode; custom-curve writes use the live mode separately.
+ */
+static u8 wmi_fancurve_default_cap(int powermode)
+{
+	switch (powermode) {
+	case LEGION_WMI_POWERMODE_LOW_POWER:
+		return 5;
+	case LEGION_WMI_POWERMODE_BALANCED:
+		return 7;
+	case LEGION_WMI_POWERMODE_PERFORMANCE:
+		return 9;
+	case LEGION_WMI_POWERMODE_CUSTOM:
+	case LEGION_WMI_POWERMODE_MAX_POWER:
+		return 10;
+	default:
+		return 10;
+	}
+}
 
 static ssize_t read_powermode(struct legion_private *priv, int *powermode);
 
@@ -7224,6 +7399,8 @@ static ssize_t wmi_write_fancurve_defaults(struct legion_private *priv,
 					   int value)
 {
 	int err = -1;
+	u8 cap;
+	size_t point;
 	struct {
 		u8 F000; /* Thermal Mode/Powermode */
 		u8 notused0[5]; /* F001 - F002 */
@@ -7256,17 +7433,20 @@ static ssize_t wmi_write_fancurve_defaults(struct legion_private *priv,
 
 		return jycn_write_fancurve_levels(&priv->ecram, err, defaults);
 	}
+	{
+		u16 *const fan_speeds[] = { &fan_table.F003, &fan_table.F004,
+					    &fan_table.F005, &fan_table.F006,
+					    &fan_table.F007, &fan_table.F008,
+					    &fan_table.F009, &fan_table.F00A,
+					    &fan_table.F00B, &fan_table.F00C };
+
+		cap = priv->conf == &model_t4cn ?
+			      wmi_fancurve_default_cap(value) :
+			      MAX_FAN_LEVEL;
+		for (point = 0; point < ARRAY_SIZE(fan_speeds); point++)
+			*fan_speeds[point] = min_t(u16, point + 1, cap);
+	}
 	fan_table.F000 = value;
-	fan_table.F003 = 0x01;
-	fan_table.F004 = 0x02;
-	fan_table.F005 = 0x03;
-	fan_table.F006 = 0x04;
-	fan_table.F007 = 0x05;
-	fan_table.F008 = 0x06;
-	fan_table.F009 = 0x07;
-	fan_table.F00A = 0x08;
-	fan_table.F00B = 0x09;
-	fan_table.F00C = 0x0A;
 
 	err = wmi_exec_arg(WMI_GUID_LENOVO_FAN_METHOD, 0,
 			   WMI_METHOD_ID_FAN_SET_TABLE, (u8 *)&fan_table,
@@ -10836,6 +11016,8 @@ struct legion_wmi_private {
 	 * delivers events; this driver calls its methods by GUID either way.
 	 */
 	bool gamezone_method_block;
+	/* Fan/thermal-mode event block owned by mainline lenovo-wmi-events. */
+	bool mainline_fan_event_block;
 };
 
 //static void legion_wmi_notify2(u32 value, void *context)
@@ -10929,30 +11111,59 @@ unlock:
 	// problem: we get an event just before the powermode change (from the key?),
 	// so if we notify too early, it will read the old power mode/platform profile
 	msleep(500);
+	if (priv && priv->platform_profile_registered) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
-	if (priv)
 		legion_platform_profile_notify(priv->ppdev);
 #else
-	legion_platform_profile_notify();
+		legion_platform_profile_notify();
 #endif
+	}
+}
+
+static bool legion_should_leave_gamezone_unbound(const struct model_config *conf,
+						 bool mainline_gamezone,
+						 bool force_bind)
+{
+	if (conf && conf->leave_gamezone_wmi_unbound)
+		return true;
+	return mainline_gamezone && !force_bind;
+}
+
+static bool legion_should_leave_fan_event_unbound(bool mainline_events,
+						  bool force_bind)
+{
+	return mainline_events && !force_bind;
 }
 
 static int legion_wmi_probe(struct wmi_device *wdev, const void *context)
 {
 	const struct legion_wmi_private *ctx = context;
 	struct legion_wmi_private *wpriv;
-	bool leave_unbound = false;
 
 	if (ctx->gamezone_method_block) {
+		const struct model_config *conf;
+		bool leave_unbound;
+
 		mutex_lock(&legion_shared_mutex);
-		leave_unbound = legion_shared &&
-				legion_shared->conf->leave_gamezone_wmi_unbound;
+		conf = legion_shared ? legion_shared->conf : NULL;
 		mutex_unlock(&legion_shared_mutex);
-	}
-	if (leave_unbound) {
-		dev_info(&wdev->dev,
-			 "Leaving GameZone WMI to lenovo-wmi-gamezone\n");
-		return -ENODEV;
+
+		leave_unbound = legion_should_leave_gamezone_unbound(
+			conf, IS_ENABLED(CONFIG_LENOVO_WMI_GAMEZONE),
+			bind_gamezone_wmi);
+		if (leave_unbound) {
+			dev_info(&wdev->dev,
+				 "Leaving GameZone WMI to lenovo-wmi-gamezone\n");
+			return -ENODEV;
+		}
+	} else if (ctx->mainline_fan_event_block) {
+		if (legion_should_leave_fan_event_unbound(
+			    IS_ENABLED(CONFIG_LENOVO_WMI_EVENTS),
+			    bind_gamezone_wmi)) {
+			dev_info(&wdev->dev,
+				 "Leaving fan event WMI to lenovo-wmi-events\n");
+			return -ENODEV;
+		}
 	}
 
 	wpriv = devm_kzalloc(&wdev->dev, sizeof(*wpriv), GFP_KERNEL);
@@ -10974,7 +11185,8 @@ static const struct legion_wmi_private legion_wmi_context_gamezone_methods = {
 	.gamezone_method_block = true
 };
 static const struct legion_wmi_private legion_wmi_context_a = {
-	.event = LEGION_EVENT_A
+	.event = LEGION_EVENT_A,
+	.mainline_fan_event_block = true
 };
 static const struct legion_wmi_private legion_wmi_context_b = {
 	.event = LEGION_EVENT_B
@@ -11064,6 +11276,9 @@ static void legion_platform_profile_notify(void)
 	}
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
+	/* No profile device when registration is yielded to mainline. */
+	if (!dev)
+		return;
 	platform_profile_notify(dev);
 #else
 	platform_profile_notify();
@@ -11202,6 +11417,20 @@ static const struct platform_profile_ops legion_platform_profile_ops = {
 };
 #endif
 
+static bool legion_should_register_platform_profile(
+	bool enable_param, bool force_param, bool mainline_gamezone,
+	enum access_method powermode_method, bool has_gamezone_guid)
+{
+	if (!enable_param)
+		return false;
+	if (powermode_method == ACCESS_METHOD_NO_ACCESS)
+		return false;
+	if (mainline_gamezone && !force_param &&
+	    powermode_method == ACCESS_METHOD_WMI && has_gamezone_guid)
+		return false;
+	return true;
+}
+
 static int legion_platform_profile_init(struct legion_private *priv)
 {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
@@ -11210,6 +11439,8 @@ static int legion_platform_profile_init(struct legion_private *priv)
 	int err;
 #endif
 
+	priv->platform_profile_registered = false;
+
 	if (!enable_platformprofile) {
 		pr_info("Skipping creating platform profile support because enable_platformprofile is false\n");
 		return 0;
@@ -11217,6 +11448,15 @@ static int legion_platform_profile_init(struct legion_private *priv)
 
 	if (priv->conf->access_method_powermode == ACCESS_METHOD_NO_ACCESS) {
 		pr_info("Skipping creating platform profile support because this model has no powermode access method\n");
+		return 0;
+	}
+
+	if (!legion_should_register_platform_profile(
+		    enable_platformprofile, force_platformprofile,
+		    IS_ENABLED(CONFIG_LENOVO_WMI_GAMEZONE),
+		    priv->conf->access_method_powermode,
+		    wmi_has_guid(LEGION_WMI_GAMEZONE_GUID))) {
+		pr_info("Skipping platform profile registration because mainline lenovo-wmi-gamezone owns GameZone WMI (pass force_platformprofile=1 to override)\n");
 		return 0;
 	}
 
@@ -11263,19 +11503,21 @@ static int legion_platform_profile_init(struct legion_private *priv)
 		return err;
 #endif
 
+	priv->platform_profile_registered = true;
 	return 0;
 }
 
 static void legion_platform_profile_exit(struct legion_private *priv)
 {
-	if (!enable_platformprofile) {
-		pr_info("Skipping unloading platform profile support because enable_platformprofile is false\n");
+	if (!priv->platform_profile_registered) {
+		pr_info("Skipping unloading platform profile support because it was not registered\n");
 		return;
 	}
 	pr_info("Unloading legion platform profile\n");
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 14, 0)
 	platform_profile_remove();
 #endif
+	priv->platform_profile_registered = false;
 	pr_info("Unloading legion platform profile done\n");
 }
 

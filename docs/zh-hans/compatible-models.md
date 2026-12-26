@@ -22,7 +22,7 @@
 - 联想拯救者 5 15ACH6A（BIOS G9CN30WW），全AMD版本：传感器、风扇曲线（含mini风扇曲线）、电源配置
 - 联想拯救者 5 17ACH6（BIOS HHCN31WW）：传感器、风扇曲线、电源配置
 - 联想拯救者 7i 16ITHG6（BIOS H1CN35WW）：传感器、风扇曲线、电源配置
-- 联想拯救者 7 Pro 16ARX8H（BIOS LPCN47WW）：传感器、风扇曲线、电源配置
+- 联想拯救者 Pro 7 16ARX8H (82WS)（BIOS LPCN47WW）：传感器、风扇曲线（速度等级，已开放写入——已在 LPCN47WW 上验证，见下方 LPCN 说明）、电源配置
 - 联想拯救者 Pro 5 16ARX8 (82WM)（BIOS LPCN59WW/LPCN65WW）：传感器、风扇曲线（仅速度等级，默认禁止写入，见下方 LPCN 说明）、电源配置
 - 联想拯救者 7 16IAX7 (82TD)（BIOS K1CN48WW）：传感器、风扇曲线（写入正常；WMI 回读返回空缓冲区）、电源配置
 - 联想拯救者 Pro 7 16IRX8H（BIOS KWCN54WW）：传感器、风扇曲线、电源配置、风扇解锁（可将风扇上限从约 4400 RPM 提升至约 7100 RPM）
@@ -46,12 +46,14 @@
 - 联想拯救者 Legion 5 15IRX10（83LY，BIOS QNCN38WW），第十代（Intel）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，两个风扇共用一张表，仅在接通电源的自定义模式下由 EC 应用）、键盘背光与 Y 型 Logo 灯、风扇全速（仅限自定义模式）、快速充电与电池养护、即时开机；GameZone WMI 设备留给 `lenovo_wmi_gamezone`，因此原生电源配置和 `lenovo-wmi-other` 功耗限制可与之共存。风扇曲线、风扇全速、电池与即时开机的写入已在 83LY 上验证（issue #491）；详见 [QNCN 说明](../FEATURES_AND_TESTING.md#legion-5-15irx10-83ly-qncn)
 - 联想拯救者 7 16IRX9（83FD，BIOS NSCN37WW），第九代（Intel）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，两个风扇共用一张表；按实时热模式写入，极限模式下拒绝写入）、风扇全速（仅限自定义模式）；已经 DSDT 验证（issue #617），风扇曲线写入已在 NSCN41WW 真机验证（issue #625）；详见 [83FD 说明](../FEATURES_AND_TESTING.md#legion-7-16irx9-83fd-nscn)
 - 联想拯救者 Pro 5 16IRX9（83DF，BIOS N0CN32WW/N0CN35WW），第九代（Intel）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，两个风扇共用一张表，EC 仅在自定义模式下按此表运行；等级写入已在 N0CN32WW 真机验证）、风扇全速（仅限自定义模式）、快速充电与电池养护、键盘背光（白光背光配置）与 Y 型 Logo 灯、Fn 锁定、开盖开机、即时开机；将 GameZone WMI 设备留给 `lenovo_wmi_gamezone`；已根据 83DF DSDT 验证（[#497](https://github.com/johnfanv2/LenovoLegionLinux/issues/497)），WMI 传感器、电源模式读取与风扇曲线等级写入已在真机确认；详见 [83DF 说明](../FEATURES_AND_TESTING.md#legion-pro-5-16irx9-83df-n0cn)
-- 联想拯救者 5 16IRX9 / Y7000P IRX9（83DG，BIOS NMCN32WW），第九代（Intel）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，两个风扇共用一张表，EC 仅在自定义模式下按此表运行）、风扇全速（仅限自定义模式）、快速充电与电池养护；EC 不支持风扇控制器锁定与 minifancurve 并已隐藏（[#676](https://github.com/johnfanv2/LenovoLegionLinux/issues/676)）
+- 联想拯救者 5 16IRX9 / Y7000P IRX9（83DG，BIOS NMCN32WW），第九代（Intel）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，两个风扇共用一张表，EC 仅在自定义模式下按此表运行）、风扇全速（仅限自定义模式）、快速充电与电池养护；EC 不支持风扇控制器锁定、minifancurve 与风扇目标转速读取并已隐藏（[#676](https://github.com/johnfanv2/LenovoLegionLinux/issues/676)、[#692](https://github.com/johnfanv2/LenovoLegionLinux/issues/692)）
 - 联想 LOQ 15APH8（82XT，BIOS LYCN46WW/LYCN50WW），第八代（AMD）：传感器、电源配置（通过实时 GetThermalMode `0x37` 读取，避免 #677 中 `0x2D` 触发的独显 `0xC0` 通知风暴）、通过 WMI 设置风扇曲线（等级索引，仅速度点）、风扇全速（仅限自定义模式）；与拯救者 R7000P APH8（82Y9，M3CN）同为 EC 0x8227 平台，支持来自 issue #602，风扇曲线写入真机验证进行中；详见 [LYCN 说明](../FEATURES_AND_TESTING.md#loq-15aph8-82xt-lycn)
+- 联想 LOQ 15IAX9E（83LK，BIOS Q8CN22WW），Intel：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，两个风扇共用一张表；自定义模式下的等级写入已在真机确认；风扇 2 转速读数为 0）；详见 [Q8CN 说明](../FEATURES_AND_TESTING.md#loq-15iax9e-83lk-q8cn)
 - 联想 LOQ 15IAX9（83GS，BIOS NECN50WW），2024 款（Intel）：传感器、电源配置、风扇曲线（自定义模式 `powermode=255` 下通过 EC3 LOQ 接口独立设置 RPM 和温度/回差）、功耗限制（WMI3：PL1、PL2、cTGP、PPAB）、快速充电、风扇全速；EC 不支持风扇控制器锁定与 minifancurve 并已隐藏
 - 联想拯救者 Y530-15ICH（81FV，BIOS 8JCN56WW），2018 款（Intel）：风扇转速、CPU/GPU 温度、风扇曲线（IdeaPad 式 EC 表，8 个点）、`fan_unlock` 即 Fn+Q 的“极速散热”开关（双风扇约 4000 RPM），可实时读回状态；该固件没有电源模式，`fan_fullspeed` 已隐藏。详见 [8JCN 说明](../FEATURES_AND_TESTING.md#legion-y530-15ich-81fv-8jcn)
 - 联想 Yoga Pro 7 14AHP9（83E3，BIOS NCCN30WW），2024 款（AMD）：通过 EC 读取 CPU/GPU 温度；无风扇转速、风扇曲线、电源模式和灯光控制——该 ideapad 平台固件（EC 0x5571）不发布任何风扇/电源接口，platform profile 与电池保护模式仍由 ideapad-laptop 提供；经 DSDT 验证（issue #630）；详见 [NCCN 说明](../FEATURES_AND_TESTING.md#yoga-pro-7-14ahp9-83e3-nccn)
 - 联想 IdeaPad Gaming 3 15IMH05（81Y4，BIOS EGCN34WW/EGCN41WW），2020 款（Intel）：风扇转速（WMI）、CPU/GPU 温度（ACPI `CPUT`/`GPUT`）、电源配置（通过 GameZone WMI 切换安静/均衡/性能；GameZone WMI 块留给 `lenovo_wmi_gamezone`）、快速充电、电池养护、Fn 锁定、`fan_unlock`（`WMAA 0x0D`，已在 EGCN34WW 和 EGCN41WW 真机验证，读回使用驱动缓存状态）以及 8 点 IdeaPad EC 风扇曲线读取（`ACCESS_METHOD_EC2`，默认只读——在 EGCN41WW 上以 `allow_unvalidated_fancurve=1` 实测写入会被 EC 立即恢复为出厂表而无法持久）；该固件无 WMI 风扇曲线/风扇全速/灯光接口（[#257](https://github.com/johnfanv2/LenovoLegionLinux/issues/257)）；详见 [EGCN 说明](../FEATURES_AND_TESTING.md#ideapad-gaming-3-15imh05-81y4-egcn)
+- 联想拯救者 Legion 5 15IPH11（83RW，BIOS T4CN47WW），第 11 代（Intel，EC 0x5509）：传感器（通过 WMI3 读取 CPU/GPU 温度和风扇转速；无 IC 温度）、电源配置（可用时由 mainline `lenovo-wmi-gamezone` 管理）、风扇曲线（通过 WMI 读取两个风扇共用的 1-10 等级；已在自定义模式下通过 Python GUI 写入确认自定义曲线，自定义和默认表写入均已启用，不设 T4CN 专用默认写入门禁；建议受控测试并恢复原始曲线）、快速充电、风扇全速和旧版 powermode 接口保留正常读写模式（mainline profile 更改仍可用）；键盘背光仅由固件控制，minifancurve/风扇控制器锁定寄存器未映射并已隐藏，不支持的 fan-maxspeed 和未映射的风扇目标读取属性也已隐藏，旧版 OC/功耗限制控件在验证前保持隐藏；电池养护和 G-Sync/混合模式控件保持可用；已在 T4CN47WW 上通过 DSDT 验证，WMI 传感器/电源配置读取已在真机确认；详见 [T4CN 说明（英文）](../FEATURES_AND_TESTING.md#legion-5-15iph11-83rw-t4cn)
 
 还支持更多机型 —— 包括 LOQ 系列以及 2024/2025 款拯救者（如 Legion 7 16IAX10）；完整列表见 [`kernel_module/legion-laptop.c`](../../kernel_module/legion-laptop.c) 中的 DMI 白名单。
 

@@ -699,6 +699,18 @@ from the `EXT_*_BASE` block that the writer writes, not from
 Check: in custom mode write a curve, then
 `sudo cat /sys/kernel/debug/legion/fancurve` must show the same table.
 
+## LOQ 15IAX9E (83LK, Q8CN)
+
+`model_q8cn`. The Q8CN22WW DSDT `WMAB` id 6 copies ten bytes unchecked into
+EC `F9F0..F9F9` (the mode byte is ignored); `WQA3` publishes a 10-level ladder
+(2000..5000 RPM). The speeds are therefore levels 1..10, not percentages.
+Older module versions wrote percentages (e.g. 70) into these bytes; such
+values survived a reboot and were cleared by a shutdown with AC unplugged and
+the power button held for 30 s.
+
+Verified on Q8CN22WW: in custom mode, level 7 written to points 1-7 read back
+and fan 1 ran at 3800 RPM (ladder step 7). Fan 2 RPM reads 0.
+
 ## Legion Y7000 2021 (82JK, H1CN)
 
 BIOS H1CN49WW, EC 0x8227 (fw 2a4), Intel Tiger Lake-H. The DMI entry
@@ -1304,6 +1316,67 @@ one small conservative change, compare the level/RPM readback and `sensors`,
 and restore the backup. Do not write while in extreme mode or change power mode
 partway through Apply to HW.
 
+## Legion 5 15IPH11 (83RW, T4CN)
+
+BIOS T4CN47WW, EC chip 0x5509 (fw 1b4). The DMI entry `T4CN` is qualified on
+product name `83RW`; the config is `model_t4cn` in
+`kernel_module/legion-laptop.c`. The DSDT DefinitionBlock is
+`DefinitionBlock ("", "DSDT", 2, "LENOVO", "CB-01   ", 0x00000001)` and the
+raw table SHA-256 is
+`4005da4f38fbefaa376de41d36b61ad44100d8a084ae88df137e3de5ae09644a`.
+
+Same `\_SB.GZFD` fan firmware family as the 83Q7 (T2CN) above, with these
+differences and confirmations:
+
+- `WMAB` implements only 5/6 (`GFAN`/`SFAN`): ten shared fan **levels** 1..10
+  in EC `F101..F10A`, one table for both fans. Custom-curve writes and RPM
+  calibration use the live thermal mode (`GetThermalMode` 0x37 / `GZ44`), and
+  `SFAN` writes `CRP`/`GRP`/`ERP = FNT[level + 2] / 100`. `GZ44 == 7`
+  (extreme) silently drops writes, so writes/default resets are refused in
+  that mode or when the live mode cannot be read. Independent fan2,
+  temperature and accel/decel curve fields are not exposed; their debugfs
+  zeros are placeholders, not live EC threshold readings.
+- Default resets intentionally differ from custom-curve writes:
+  `fancurve_defaults_powermode` uses the **requested** mode so that, while in
+  Custom mode, the user can reset to another mode's defaults. The live mode is
+  still read for the extreme-mode and read-error checks.
+- On T4CN, default resets reproduce the firmware's `INIF(mode)` manufacturer
+  defaults, capped at `SOU3` of the requested FNT0 row: quiet 5, balanced 7,
+  performance 9, custom/extreme 10. These are default-generation caps, not
+  EC-enforced maxima: levels 1..10 remain valid FNS indices, while `SFAN`
+  does not range-check higher indices. This cap is T4CN-specific; other
+  models retain their previous default-reset behavior.
+- Fan RPM comes from Other Method `WMAE` feature IDs `0x04030001`/`0x04030002`,
+  which return EC `FA1S`/`FA2S` directly. A zero reading at idle is real:
+  under load the 83RW reported 1500 / 1800 RPM in `sensors`, and the firmware
+  ladder (`FNT0`, 1300...4600 / 4800 RPM) matches `fan1_max`/`fan2_max`.
+- `VPC0` (`_STA`/`_CFG`, `GBMD`/`SBMC`) is at `\_SB.PC00.LPCB.EC0.VPC0`,
+  unlike the 83Q7's `\_SB.PCI0.LPC0.EC0.VPC0`; `model_t4cn` carries the Intel
+  paths so `_CFG` resolves instead of returning `AE_NOT_FOUND` (-5).
+- Minifancurve and controller-lock EC registers are unmapped and keyboard
+  backlight is firmware-only (Fn+Space), so those controls are hidden like on
+  the 83Q7. `WMAE` feature `0x05010000` (IC temperature) returns a constant
+  zero in the DSDT (DEV 5/FEA 1), so hwmon `temp3` is hidden rather than
+  reporting a fake `0 °C`.
+
+Validation status: WMI3 CPU/GPU temperatures, fan RPM, WMI power-mode,
+rapid-charge and fan-full-speed **reads** are confirmed on the 83RW with BIOS
+T4CN47WW. A custom fan curve written through the Python GUI in Custom mode has
+been reported to work. Custom and default-table writes are enabled without a
+T4CN-specific default-write gate; controlled testing and restoring the
+original curve are still recommended. Fan-full-speed, rapid-charge, legacy powermode, battery conservation,
+and G-Sync/hybrid controls retain their normal read/write modes; no blanket
+read-only policy is applied. Battery conservation toggling and hybrid state
+reading have been observed working. Legacy OC/power-limit controls remain
+hidden until validated. Mainline `lenovo-wmi-gamezone` and `lenovo-wmi-other`
+interfaces remain available for platform profiles and power limits.
+
+For a controlled curve test on AC, select Custom mode, save the current curve,
+apply one small conservative level change, compare the level/RPM readback and
+`sensors`, then restore the backup. Do not write in Extreme mode or change
+power mode partway through Apply to HW. Default-reset testing starts in Custom
+mode and explicitly selects the requested default mode.
+
 ## LOQ 15AHP10 (83JG, R8CN)
 
 BIOS R8CN23WW ([#384](https://github.com/johnfanv2/LenovoLegionLinux/issues/384))
@@ -1828,10 +1901,13 @@ stock by the EC).
 
 BIOS LPCN59WW/LPCN65WW, EC 0x5507, AMD Ryzen 7000HX + RTX 40 (R9000P ARX8 in
 China; issues #71, #140, #234). DMI entry `LPCN`, config `model_lpcn`; the
-Legion 7 Pro 16ARX8H shares the BIOS family.
+Legion Pro 7 16ARX8H shares the BIOS family and, since 2026-12-22, has its
+own DMI entry (product 82WS + BIOS `LPCN47WW`, config `model_lpcn_82ws`)
+with fan curve writes enabled.
 
-Fan table unit: **levels**, writes **disabled by default**
-(`fancurve_write_unvalidated`).
+Fan table unit: **levels**; writes **disabled by default** on the generic
+`LPCN` entry (`fancurve_write_unvalidated`), **enabled** on the validated
+82WS/LPCN47WW entry.
 
 - Earlier builds treated the WMI3 table as percent. Only the speed-only layout
   was ever tested on hardware (PR #563 on LPCN65WW: temperature, fan 2 and
@@ -1871,6 +1947,11 @@ Fan table unit: **levels**, writes **disabled by default**
   RPM, which is exactly level 2 of the fan 1 / fan 2 ladders (`1700 1900 ..`,
   `1600 1800 ..`); a percent table would have meant 2 %. A 60 s CPU load
   only reached 53 °C in custom mode, so higher points were not exercised.
+- Validated on an 82WS (Legion Pro 7 16ARX8H, BIOS LPCN47WW) through this
+  driver (2026-12-22, AC, loaded with `allow_unvalidated_fancurve=1`): a
+  GUI "Apply to HW" write went through; the hwmon points read back pwm
+  `25,153,204,229,255,255..` (levels `1,6,8,9,10,10..`) and both fans
+  followed the ladder (3500/3600 RPM at 80 °C). No power event occurred.
 
 - The table can only be raised above the firmware default, never lowered.
   `WQA3` reports `SOUA`/`EOUA` (start/end of the only-upward-adjust range) as
@@ -1891,8 +1972,10 @@ The driver therefore uses `FAN_SPEED_UNIT_LEVEL` for `model_lpcn`:
 minimum. Every send pulls stale bytes into 1..10. `fan1_max` keeps the generic
 10000 (`has_fancurve_defaults` stays off). All fan table writes (hwmon points,
 resume re-apply, default reset) return `EPERM` unless the module is loaded with
-`allow_unvalidated_fancurve=1`. The gate stays on for the whole family,
-because only LPCN59WW has been validated. Owners can set
+`allow_unvalidated_fancurve=1`. The gate stays on for the whole family except
+82WS: a level write was validated there on LPCN47WW (2026-12-22), so the
+dedicated `model_lpcn_82ws` DMI entry/config enables writes without the flag.
+Owners of other LPCN machines can set
 `options legion_laptop allow_unvalidated_fancurve=1` in
 `/etc/modprobe.d/legion_laptop.conf` once the read-only checks below match.
 Userspace refuses bytes above 10 if an older module still reports `percent`
@@ -1954,9 +2037,10 @@ mode, and compare `fan1_input`/`fan2_input` with the ladder. Please report the
 BIOS version, `sudo dmesg | grep -i legion`, the debugfs dump before and after,
 and `sensors` at idle and under load. A level write that also powers the
 laptop off disproves the level theory; report it and leave the gate closed.
-Do not re-enable legiond's `fan_control` on LPCN until a level write is
-confirmed. Once it is, `fancurve_write_unvalidated` can be dropped from
-`model_lpcn`.
+Do not re-enable legiond's `fan_control` on other LPCN machines until a level
+write is confirmed there. It was confirmed on 82WS/LPCN47WW (2026-12-22), so
+`model_lpcn_82ws` drops the gate for that machine while the generic `LPCN`
+entry keeps it for the untested BIOSes.
 
 ## Fan-curve capability and unit checks
 
