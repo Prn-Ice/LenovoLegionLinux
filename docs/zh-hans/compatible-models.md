@@ -4,7 +4,7 @@
 
 - 联想拯救者 5 15IMH05, 15IMH05H（BIOS EFCN54WW）：传感器、风扇曲线、电源配置
 - Lenovo Legion Slim 5 16AHP9（83DH，BIOS NRCN20WW），第 9 代：传感器、电源模式、自定义模式下的风扇全速控制。风扇曲线仅以转速档位读取；在验证之前默认禁止写入（[#516](https://github.com/johnfanv2/LenovoLegionLinux/issues/516)）。参见 [NRCN 说明](../FEATURES_AND_TESTING.md#legion-slim-5-16ahp9-83dh-nrcn)。
-- Lenovo Legion Slim 7 16APH8（82Y4，BIOS M1CN48WW）：支持传感器、电源模式和共享的风扇转速档位表。写入风扇表需要接通交流电源并切换到自定义模式。参见 [M1CN 测试结果](../FEATURES_AND_TESTING.md#legion-slim-7-16aph8-82y4-m1cn)。
+- Lenovo Legion Slim 7 16APH8（82Y4，BIOS M1CN48WW）：传感器、电源模式、风扇全速控制；风扇曲线为转速档位，M1CN48WW 上已开放写入，需接通交流电源并处于自定义模式（与 Slim 7 16IRH8 同机型的 AMD 版，同为 EC 0x5507；参见 [M1CN](FEATURES_AND_TESTING.md#legion-slim-7-16aph882y4m1cn) 与 [#599](https://github.com/johnfanv2/LenovoLegionLinux/issues/599)）
 - 联想拯救者 5 15ACH6H（BIOS GKCN58WW、GKCN57WW 或 GKCN65WW），第六代：传感器、风扇曲线、电源配置
 - 联想拯救者 R9000（R9000K2021H）（BIOS GKCN59WW）：传感器、风扇曲线、电源配置
 - 联想拯救者 5 Pro 16ACH6H (82JQ)（BIOS GKCN58WW）x 2：传感器、风扇曲线、电源配置
@@ -41,6 +41,7 @@
 - 联想拯救者 Y7000P IRX10（83NN，BIOS S9CN19WW），第十代（Intel）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，仅在接通电源的自定义模式下由 EC 应用）、键盘背光与 Y 型 Logo 灯、风扇全速（仅限自定义模式）；经 DSDT 验证为上方 83F5 Q7CN 的纯 WMI 同胞机型（issue #506），真机验证进行中；详见 [S9CN 说明](../FEATURES_AND_TESTING.md#legion-y7000p-irx10-83nn-s9cn)
 - 联想拯救者 Pro 7 16AFR10H（83RU，BIOS SMCN19WW），第十代（AMD）：传感器（含第三个风扇的转速，hwmon `fan3`）、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，仅在接通电源的自定义模式下由 EC 应用）、风扇全速（仅限自定义模式）、即时开机；无键盘/灯光控制（每键 RGB 由 USB Spectrum 控制器驱动）；经 DSDT 验证为上方 83F5 Q7CN 的 AMD 同胞机型（issue #624），真机验证进行中；详见 [SMCN 说明](../FEATURES_AND_TESTING.md#legion-pro-7-16afr10h-83ru-smcn)
 - 联想拯救者 7 15ASH11 / Legion 7a 15 英寸第十一代（83V9，BIOS UACN23WW），第十一代（AMD Ryzen AI Max+，仅集成 Radeon 显卡）：传感器（风扇转速与 CPU 温度；本机没有独立显卡，不提供 GPU 温度）、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，仅在接通电源的自定义模式下由 EC 应用）、键盘背光、风扇全速（仅限自定义模式）、快速充电与电池养护；不提供功耗限制属性、即时开机和翻盖开机；配置基于 issue #657 中的 UACN23WW DSDT 与强制加载日志（已确认 WMI 电源模式、CPU 温度和风扇转速读取正常），最终配置的真机验证进行中；详见 [UACN 说明](../FEATURES_AND_TESTING.md#legion-7-15ash11-83v9-uacn)
+- 联想拯救者 7 16AGP11 / Legion 7a 16 英寸第十一代（83Q8，BIOS TPCN29WW），第十一代（AMD + NVIDIA RTX 50）：传感器（双风扇转速与 CPU/GPU 温度；已隐藏异常的 EC `fan*_target`）、电源配置（与 `lenovo_wmi_gamezone` 和 `lenovo-wmi-other` 固件属性共存）、通过 WMI 设置风扇曲线（1-10 等级索引，1700..5500 RPM 梯度，仅在接通电源的自定义模式下由 EC 应用）、风扇全速（仅限自定义模式）、快速充电与电池养护、即时开机；无 WMI 键盘/灯光控制（24 区 RGB 由 USB-HID ITE `048d:c176` 驱动）；已经 DSDT 验证并在 Linux 真机确认（电源模式、电池与风扇均正常）；详见 [TPCN 说明](../FEATURES_AND_TESTING.md#legion-7-16agp11-83q8-tpcn)
 - 联想拯救者 R9000P AFR10（83F6，BIOS RECN20WW），第十代（AMD）：传感器（含第三个风扇的转速，hwmon `fan3`）、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，仅在接通电源的自定义模式下由 EC 应用）、键盘背光与 Y 型 Logo 灯、风扇全速、即时开机；经 DSDT 验证为同一 RECN BIOS 线上 Legion Pro 5 16AFR10（83F2，RECN）的同胞机型（issue #405），真机验证进行中；详见 [RECN 说明](../FEATURES_AND_TESTING.md#legion-r9000p-afr10-83f6-recn)
 - 联想拯救者 Legion 5 15AKP10（83F1，BIOS RYCN27WW/RYCN28WW），第十代（AMD）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，仅在接通电源的自定义模式下由 EC 应用）、键盘背光与 Y 型 Logo 灯、风扇全速（仅自定义模式）、即时开机、开盖开机；配置依据 RYCN28WW 的 DSDT（issue #416），真机验证进行中；详见 [RYCN 说明](../FEATURES_AND_TESTING.md#legion-5-15akp10-83f1-rycn)
 - 联想拯救者 Legion 5 15IRX10（83LY，BIOS QNCN38WW），第十代（Intel）：传感器、电源配置、通过 WMI 设置风扇曲线（1-10 等级索引，两个风扇共用一张表，仅在接通电源的自定义模式下由 EC 应用）、键盘背光与 Y 型 Logo 灯、风扇全速（仅限自定义模式）、快速充电与电池养护、即时开机；GameZone WMI 设备留给 `lenovo_wmi_gamezone`，因此原生电源配置和 `lenovo-wmi-other` 功耗限制可与之共存。风扇曲线、风扇全速、电池与即时开机的写入已在 83LY 上验证（issue #491）；详见 [QNCN 说明](../FEATURES_AND_TESTING.md#legion-5-15irx10-83ly-qncn)

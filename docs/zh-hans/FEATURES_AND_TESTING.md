@@ -109,9 +109,12 @@ Q7CN/RLCN/QNCN 依据其 DSDT 推断）；`fan_control.sh` 在该属性缺失时
 
 ## Legion Slim 7 16APH8（82Y4，M1CN）
 
-运行 `cat /sys/devices/platform/legion/hwmon/hwmon*/fan{1,2}_max` 可读取两个风扇的最高转速。
-每行显示一个风扇在当前电源模式下的最高转速（RPM）。驱动从各风扇的固件表中读取该值。
-若最高转速字段为零，则使用最高档位的转速。若缺少对应的表，读取会返回错误。
+BIOS M1CN48WW，EC 0x5507。风扇表单位：**档位**。`Fan_Set_Table` 根据负载首字节选择转速表，
+因此驱动发送实时热模式。写入需要接通交流电源（否则返回 `ENOLINK`）并处于自定义模式
+（否则返回 `EOPNOTSUPP`）；M1CN48WW 以外的 BIOS 还需要 `allow_unvalidated_fancurve=1`。
+
+2026-12-01 在接通交流电源的自定义模式下验证：将第 1 个节点从档位 1 提高到 2（pwm 25 变为 51），
+全部 10 个节点回读一致，45–46 °C 时双风扇稳定在 1800/1500 RPM；恢复档位 1 后双风扇回到 0 RPM。
 
 启用[启动单元](usage.md#显卡模式)，从桌面使用 `legion_cli` 选择纯核显模式。
 用 `graphics-mode status` 确认 `pending_mode` 为 `hybrid-igpu-only`，然后重启。

@@ -111,26 +111,14 @@ mode 0xE0 is entered and ignores later writes (issue #429); use mode 255 and che
 
 ## Legion Slim 7 16APH8 (82Y4, M1CN)
 
-Read both fan maxima with `cat /sys/devices/platform/legion/hwmon/hwmon*/fan{1,2}_max`.
-Each line gives one fan's maximum RPM for the active power mode. The driver
-uses the maximum from that fan's firmware table, or its highest speed step
-when the maximum field is zero. A missing table gives a read error.
+BIOS M1CN48WW, EC 0x5507. Fan table unit: **levels**. `Fan_Set_Table` selects
+the RPM ladder from the first payload byte, so the driver sends the live thermal
+mode. Writes need AC power (`ENOLINK` otherwise) and custom mode (`EOPNOTSUPP`
+otherwise); BIOSes other than M1CN48WW also need `allow_unvalidated_fancurve=1`.
 
-The M1CN48WW firmware's `Fan_Set_Table` uses the first payload byte to select
-the RPM and temperature tables. The driver reads the live thermal mode and
-sends `0xff` for Custom. Fan-table writes require AC and live Custom mode on
-82Y4 with M1CN48WW. Userspace can read `fancurve_write_status` under the Legion
-platform device. It reports `supported`, `requires-ac`, `requires-custom`, or
-`read-only` for this combination. Other combinations report `unsupported`
-through this attribute and retain their existing write rules.
-
-On December 1, 2026, an 82Y4 with M1CN48WW ran driver `f8317dc` on Linux
-7.3.5. On AC, we selected Custom through `powermode` and raised point 1 from
-level 1 to 2 (hwmon PWM 25 to 51). All ten points read back as requested.
-Both fans settled at 1800 and 1500 RPM with the CPU and GPU at 45–46 °C.
-After restoring level 1, all ten points matched the saved table and both
-fans reported 0 RPM at the same temperatures. We reloaded the normal driver
-and confirmed that Performance mode and the saved table were restored.
+Validated on 2026-12-01 on AC in custom mode: raising point 1 from level 1 to 2
+(pwm 25 to 51) read back on all ten points and both fans settled at 1800/1500 RPM
+at 45-46 °C; restoring level 1 returned both fans to 0 RPM.
 
 Enable the [startup unit](usage.md#graphics-modes) and select iGPU-only with
 `legion_cli` from the desktop. Check that `graphics-mode status` reports
@@ -942,6 +930,56 @@ in allowlist", "Using configuration for system: UACN", EC id 0x5508),
 or IC temperature; fan 2 should spin up under load),
 `cat /sys/kernel/debug/legion/fancurve` as root (`u` = 5), and the two
 `fan*_level_rpm_table` attributes.
+
+## Legion 7 16AGP11 (83Q8, TPCN)
+
+Legion 7a 16" Gen 11. BIOS TPCN29WW, EC 0x5508 (fw 2b0), AMD + NVIDIA
+RTX 50. DMI entry `TPCN` is qualified on product name `83Q8`; config
+`model_tpcn` in `kernel_module/legion-laptop.c` (the header comment
+cites the DSDT lines from `TPCN29WW`).
+
+Same WMI-only firmware layout as the Q7CN/SMCN/UACN models:
+
+- Power mode via GameZone `WMAA` 0x2C/0x2D/0x37 (quiet, balanced,
+  performance, custom 0xFF, extreme 0xE0; no `0x0D` fan unlock).
+  `leave_gamezone_wmi_unbound` leaves the GameZone block to mainline
+  `lenovo_wmi_gamezone` so `platform-profile-1` and `lenovo-wmi-other`
+  firmware-attributes coexist cleanly.
+- Fan table via Fan Method `WMAB` 5/6 with direct `F9F0..F9F9` +
+  `LECR(0xD0,1,1,2)` semantics (ignores `FSTM`/`FSID`, static 1..10
+  placeholder in extreme mode `ODV1 == 4`). `FAN_SPEED_UNIT_LEVEL`,
+  one table for both fans, speed-only (`wmi_fancurve_speed_only`).
+- `LENOVO_FAN_TABLE_DATA` (`WQA3`, 15 rows) provides 2-fan ladders
+  (1700..5500 RPM): fan 1 on sensors 0x01/0x04 (`1700 2000 2100 2300
+  2500 3000 3400 3800 4400 5500`), fan 2 on sensor 0x05 when `GDMF != 0`
+  (or 0x01 when `GDMF == 0`, `1700 1900 2000 2200 2500 2900 3500 3800
+  4300 5500`).
+- Other Method `WMAE` & `capdata00` (`WQA9`): fan RPM `0x04030001/2`
+  (cap 0x7), fan 4 `0x04030004` has cap 0 (2 fans only); full speed
+  `0x04020000` -> EC `FNST` (cap 0x7, gated behind custom power mode);
+  CPU/GPU temps `0x05040000`/`0x05050000` (`CPUT`/`GPUT`, cap 0x3 on
+  dGPU SKUs); `0x05010000` is `CPUS` (socket temp) so `skip_ic_temp`.
+  Raw EC `fan1_target` read a bogus `9600` while fans were stopped at
+  0 RPM, so `skip_fan_target` hides `fan*_target`.
+- Instant boot AC/USB-PD (`0x03010001/2`, cap 0x7, `SWMI 0x0D010200`)
+  are exposed (`has_instant_boot`). Flip-to-start uses `SWMI 0x0D010201`
+  rather than `FBSWIF`, so `has_flip_to_start` stays unset.
+- `skip_oc_controls` hides LLL power/OC attributes in favour of
+  mainline `lenovo-wmi-other`. Rapid charge and battery conservation use
+  `\_SB.PCI0.LPC0.EC0.VPC0.GBMD`/`SBMC` (`BTSM` 0x20, `QCHO` 0x04).
+- Keyboard RGB is a USB-HID ITE 8258 24-zone controller (`048d:c176`),
+  not driven by WMI, so `access_method_keyboard = ACCESS_METHOD_NO_ACCESS`
+  with `skip_ylogo_light` and `skip_ioport_light`.
+- EC RAM window (`ERAX @0xFEEC2400`, len 0xFF; `F9FT`/`ECB2` at
+  +0x100/+0x200) is used only for the read-only `ecmemoryram` debugfs
+  dump; `minifancurve` and `lockfancontroller` are hidden.
+
+Validation status: verified on Linux (Fedora 45, kernel 7.3.9,
+`TPCN29WW`, EC `0x5508` fw `2b0`): `legion_laptop` probes via `TPCN`,
+`sensors` matches `k10temp` and `lenovo_wmi_other`, `fancurve_speed_unit`
+reports `level` with `1700..5500` RPM ladders and factory table
+`1..8,8,8`, and power modes, battery conservation/rapid charge, and fans
+work cleanly alongside `lenovo_wmi_gamezone` and `lenovo-wmi-other`.
 
 ## Legion 5 15IRX10 (83LY, QNCN)
 
@@ -1901,13 +1939,13 @@ stock by the EC).
 
 BIOS LPCN59WW/LPCN65WW, EC 0x5507, AMD Ryzen 7000HX + RTX 40 (R9000P ARX8 in
 China; issues #71, #140, #234). DMI entry `LPCN`, config `model_lpcn`; the
-Legion Pro 7 16ARX8H shares the BIOS family and, since 2026-12-22, has its
-own DMI entry (product 82WS + BIOS `LPCN47WW`, config `model_lpcn_82ws`)
-with fan curve writes enabled.
+Legion Pro 7 16ARX8H shares the BIOS family and config and, since 2026-12-22,
+is listed (product 82WS + BIOS `LPCN47WW`) in `lpcn_fancurve_validated`, which
+enables fan curve writes.
 
-Fan table unit: **levels**; writes **disabled by default** on the generic
-`LPCN` entry (`fancurve_write_unvalidated`), **enabled** on the validated
-82WS/LPCN47WW entry.
+Fan table unit: **levels**; writes **disabled by default**
+(`fancurve_write_unvalidated`), **enabled** on the validated 82WS/LPCN47WW
+(`fancurve_write_validated`).
 
 - Earlier builds treated the WMI3 table as percent. Only the speed-only layout
   was ever tested on hardware (PR #563 on LPCN65WW: temperature, fan 2 and
@@ -1974,7 +2012,7 @@ minimum. Every send pulls stale bytes into 1..10. `fan1_max` keeps the generic
 resume re-apply, default reset) return `EPERM` unless the module is loaded with
 `allow_unvalidated_fancurve=1`. The gate stays on for the whole family except
 82WS: a level write was validated there on LPCN47WW (2026-12-22), so the
-dedicated `model_lpcn_82ws` DMI entry/config enables writes without the flag.
+`lpcn_fancurve_validated` DMI table enables writes without the flag.
 Owners of other LPCN machines can set
 `options legion_laptop allow_unvalidated_fancurve=1` in
 `/etc/modprobe.d/legion_laptop.conf` once the read-only checks below match.
@@ -2039,8 +2077,8 @@ and `sensors` at idle and under load. A level write that also powers the
 laptop off disproves the level theory; report it and leave the gate closed.
 Do not re-enable legiond's `fan_control` on other LPCN machines until a level
 write is confirmed there. It was confirmed on 82WS/LPCN47WW (2026-12-22), so
-`model_lpcn_82ws` drops the gate for that machine while the generic `LPCN`
-entry keeps it for the untested BIOSes.
+`lpcn_fancurve_validated` lifts the gate for that machine only; the untested
+BIOSes keep it.
 
 ## Fan-curve capability and unit checks
 

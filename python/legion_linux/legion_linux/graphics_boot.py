@@ -13,7 +13,9 @@ SLEEP_HOOK_NAME = "legion-graphics"
 SLEEP_TEMPLATE_NAME = "legion-graphics-sleep"
 BOOT_PATH = "/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin"
 LOCAL_UNITS = Path("/etc/systemd/system.attached")
-LOCAL_SLEEP_HOOKS = Path("/etc/systemd/system-sleep")
+LOCAL_SLEEP_HOOKS = (
+    Path("/etc/systemd/system-sleep") if Path("/etc/NIXOS").exists() else Path("/usr/lib/systemd/system-sleep")
+)
 SYSTEM_UNITS = (
     Path("/etc/systemd/system"),
     Path("/usr/local/lib/systemd/system"),

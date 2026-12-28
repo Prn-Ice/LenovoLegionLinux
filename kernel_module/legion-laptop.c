@@ -304,12 +304,7 @@ struct model_config {
 	 * GPU PPAB/cTGP attributes visible.
 	 */
 	bool skip_unusable_oc_attrs;
-	/*
-	 * Hide cpu_oc and gpu_oc when the legacy WMAC/WMAD overclock methods
-	 * are firmware stubs (even if GameZone IsSupportGpuOC is nonzero for
-	 * userspace GPU clock offsets), while keeping the separate power-limit
-	 * attributes visible.
-	 */
+	/* Hide only cpu_oc and gpu_oc: their methods are firmware stubs. */
 	bool skip_oc_toggles;
 	/* The lockfancontroller attribute writes EC byte
 	 * EXT_LOCKFANCONTROLLER through Super-I/O port I/O regardless of
@@ -356,15 +351,11 @@ struct model_config {
 	bool restore_fancurve_on_resume;
 	bool has_single_fan;
 	u16 fan_max_rpm;
-	bool use_firmware_fan_max;
 	bool fanfullspeed_requires_custom_powermode;
 	bool skip_ylogo_light;
 	bool skip_ioport_light;
-	/*
-	 * IO-port light (LIGHT_ID_IOPORT = 0x05) uses byte 0 (Current_State_Type,
-	 * 0 = off, 1 = on) on WMAF get and byte 1 on WMAF set, with byte 2 = 0
-	 * (M1CN48WW DSDT GLT1/SLT2 -> EC0.ICON), instead of the legacy brightness
-	 * byte 1/2 layout.
+	/* The IO-port light is on/off in the state byte (get byte 0, set
+	 * byte 1) instead of a brightness in the byte after it.
 	 */
 	bool ioport_light_uses_state_byte;
 	// EC register holding the Y-Logo light state; 0 = not available
@@ -406,6 +397,13 @@ struct model_config {
 	 * the allow_unvalidated_fancurve module parameter is set.
 	 */
 	bool fancurve_write_unvalidated;
+	/* Machines on which a write was validated on hardware: exempt from
+	 * fancurve_write_unvalidated. NULL if there are none.
+	 */
+	const struct dmi_system_id *fancurve_write_validated;
+	/* Fan_Set_Table writes are only accepted on AC / in custom mode. */
+	bool fancurve_requires_ac;
+	bool fancurve_requires_custom_powermode;
 	/* EC3: fan curve is read back from EXT_*_BASE (the block the writer
 	 * writes) instead of EXT_*_RPM_LSB. Validated on LOQ 15IAX9 (83GS).
 	 */
@@ -1344,8 +1342,22 @@ static const struct model_config model_m0cn = {
 	.fancurve_write_unvalidated = true
 };
 
+static const struct dmi_system_id m1cn_fancurve_validated[] = {
+	{
+		/* Legion Slim 7 16APH8, validated 2026-12-01 on AC in custom
+		 * mode: point 1 raised from level 1 to 2 read back, both fans
+		 * settled at 1800/1500 RPM and stopped after restoring it.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "82Y4"),
+			DMI_MATCH(DMI_BIOS_VERSION, "M1CN48WW"),
+		},
+	},
+	{}
+};
+
 static const struct model_config model_m1cn = {
-	.use_firmware_fan_max = true,
 	.registers = &ec_register_offsets_v0,
 	.check_embedded_controller_id = true,
 	.embedded_controller_id = 0x5507,
@@ -1368,22 +1380,24 @@ static const struct model_config model_m1cn = {
 	.acpi_check_dev = false,
 	.ramio_physical_start = 0xFE0B0400,
 	.ramio_size = 0x600,
-	/* M1CN48WW Fan_Set_Table takes one shared table of levels 1..10. */
-	.wmi_fancurve_speed_only = true,
-	/*
-	 * M1CN48WW (82Y4) stubs out the legacy WMAC/WMAD overclock methods
-	 * (IsSupportCpuOC returns 0; IsSupportGpuOC returns 5 for userspace
-	 * NVIDIA clock offsets), so hide cpu_oc and gpu_oc while keeping the
-	 * separate power-limit attributes visible.
-	 */
 	.skip_oc_toggles = true,
-	/*
-	 * M1CN48WW DSDT LTT0/LTT1/GLT1/SLT2 define light id 0x05 (IO-port,
-	 * 1-bit EC0.ICON via state byte) and omit light id 0x03 (Y-logo).
+	/* The light methods have no Y-logo id 0x03, and IO-port id 0x05 is
+	 * the 1-bit EC0.ICON.
 	 */
 	.skip_ylogo_light = true,
 	.ioport_light_uses_state_byte = true,
-	.fancurve_write_unvalidated = true
+	/* Same EC and Fan_Set_Table as model_m0cn and model_lpcn, whose
+	 * tables take levels 1..10 (FAN_SPEED_UNIT_LEVEL) and only speed1.
+	 * SFAN picks the RPM ladder from payload byte 0 (0xff for custom,
+	 * see wmi_sfan_uses_thermal_mode). BIOSes other than the ones in
+	 * m1cn_fancurve_validated need allow_unvalidated_fancurve.
+	 */
+	.wmi_fancurve_speed_only = true,
+	.has_fancurve_defaults = true,
+	.fancurve_requires_ac = true,
+	.fancurve_requires_custom_powermode = true,
+	.fancurve_write_unvalidated = true,
+	.fancurve_write_validated = m1cn_fancurve_validated
 };
 
 static const struct model_config model_m2cn = {
@@ -1622,6 +1636,21 @@ static const struct model_config model_qncn = {
 	.has_instant_boot = true,
 };
 
+static const struct dmi_system_id lpcn_fancurve_validated[] = {
+	{
+		/* Legion Pro 7 16ARX8H, validated 2026-12-22: the table applied
+		 * and read back (levels 1,6,8,9,10,10..), both fans followed
+		 * the WQA3 ladder and no power event occurred.
+		 */
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "82WS"),
+			DMI_MATCH(DMI_BIOS_VERSION, "LPCN47WW"),
+		},
+	},
+	{}
+};
+
 static const struct model_config model_lpcn = {
 	.registers = &ec_register_offsets_v0,
 	.check_embedded_controller_id = true,
@@ -1675,65 +1704,10 @@ static const struct model_config model_lpcn = {
 	 * levels (FAN_SPEED_UNIT_LEVEL); in custom mode a written 1..10
 	 * table drove both fans to the level-2 ladder RPM on that unit.
 	 * Other LPCN BIOSes are untested, so writes still need
-	 * allow_unvalidated_fancurve (fancurve_write_unvalidated). The one
-	 * validated exception is 82WS (LPCN47WW), which uses the dedicated
-	 * model_lpcn_82ws below; keep the two configs in sync.
+	 * allow_unvalidated_fancurve, except on lpcn_fancurve_validated.
 	 */
-	.fancurve_write_unvalidated = true
-};
-
-static const struct model_config model_lpcn_82ws = {
-	.registers = &ec_register_offsets_v0,
-	.check_embedded_controller_id = true,
-	.embedded_controller_id = 0x5507,
-	.memoryio_physical_ec_start = 0xC400,
-	.memoryio_size = 0x300,
-	.has_minifancurve = false,
-	.has_custom_powermode = true,
-	.access_method_powermode = ACCESS_METHOD_WMI,
-	.access_method_keyboard = ACCESS_METHOD_WMI,
-	.access_method_fanspeed = ACCESS_METHOD_WMI3,
-	.access_method_temperature = ACCESS_METHOD_WMI3,
-	.access_method_fancurve = ACCESS_METHOD_WMI3,
-	.access_method_fanfullspeed = ACCESS_METHOD_WMI3,
-	.access_method_powerlimits = ACCESS_METHOD_WMI3,
-	/* Fan Method GZFD.WMB2 implements only ids 5/6 (fan table), so
-	 * Fan_Get/Set_MaxSpeed (ids 3/4) do not exist -> skip_fan_maxspeed.
-	 * Other Method 0x05010000 is the CPU socket temp (CPUS), not an IC
-	 * sensor, and WMI3 has no IC temp -> skip_ic_temp.
-	 */
-	.skip_fan_maxspeed = true,
-	.skip_ic_temp = true,
-	.acpi_check_dev = true,
-	.ramio_physical_start = 0xFE0B0400,
-	.ramio_size = 0x600,
-	.acpi_paths = {
-		[ACPI_PATH_STA] = "\\_SB.PCI0.LPC0.EC0.VPC0._STA",
-		[ACPI_PATH_CFG] = "\\_SB.PCI0.LPC0.EC0.VPC0._CFG",
-		[ACPI_PATH_READ_RAPIDCHARGE] = "\\_SB.PCI0.LPC0.EC0.VPC0.GBMD",
-		[ACPI_PATH_WRITE_RAPIDCHARGE] = "\\_SB.PCI0.LPC0.EC0.VPC0.SBMC",
-	},
-	/* max-power (the "extreme" platform_profile choice) cuts power
-	 * instantly on this EC (hard power-off, no shutdown sequence) instead
-	 * of raising limits like on other has_extreme_powermode models, so
-	 * keep it out of platform_profile's choices entirely.
-	 */
-	.has_extreme_powermode = false,
-	/* WMI3 fancurve writes only transmit per-point speed1 (see
-	 * wmi_write_fancurve_custom): temperature thresholds, fan2 speed
-	 * and accel/decel have no WMI backing and never persist. Expose
-	 * only the speed attributes so userspace does not write (and the
-	 * GUI/CLI does not crash on) fields the firmware drops.
-	 */
-	.wmi_fancurve_speed_only = true,
-	/* 82WS (Legion Pro 7 16ARX8H) with BIOS LPCN47WW: a level write was
-	 * validated on this hardware (2026-12-22, loaded with
-	 * allow_unvalidated_fancurve=1): the table applied and read back
-	 * (levels 1,6,8,9,10,10..), both fans followed the WQA3 ladder and
-	 * no power event occurred. Only the write gate differs from
-	 * model_lpcn; every other field must stay in sync with it.
-	 */
-	.fancurve_write_unvalidated = false
+	.fancurve_write_unvalidated = true,
+	.fancurve_write_validated = lpcn_fancurve_validated
 };
 
 static const struct model_config model_kfcn = {
@@ -3903,6 +3877,79 @@ static const struct model_config model_uacn = {
 	.has_fn_lock = false,
 };
 
+// Legion 7 16AGP11 / Legion 7a 16" Gen 11 (83Q8) - 2026, AMD + RTX 50.
+// BIOS: TPCN29WW, EC 0x5508 (fw 2b0; validated on hardware, WMA* methods
+// live in \_SB.GZFD):
+// - Fan Method WMAB (L21360) implements only Fan_Get_Table(5)/
+//   Fan_Set_Table(6): ten shared fan LEVELS 1..10 in EC F9F0..F9F9,
+//   committed via LECR(0xD0, 1, 1, 2) (ignores FSTM/FSID, static 1..10
+//   placeholder when ODV1 == 4 extreme mode). Identical semantics to
+//   model_q7cn/model_smcn/model_uacn -> FAN_SPEED_UNIT_LEVEL,
+//   wmi_fancurve_speed_only, skip_fan_maxspeed.
+// - LENOVO_FAN_TABLE_DATA (WQA3, L13993, 15 rows) exposes 2 fans:
+//   fan 1 (sensors 0x01/0x04) 1700..5500 RPM and fan 2 (sensor 0x05 when
+//   GDMF != 0, 0x01 when GDMF == 0) 1700..5500 RPM -> has_fancurve_defaults.
+// - Other Method WMAE (L21496) & capdata00 (WQA9, L17774): fan RPM
+//   0x04030001/2 (FANS/FA2S * 100, cap 0x7); 0x04030004 (FASF) has cap 0
+//   (2 fans only). Full speed 0x04020000 -> EC FNST (cap 0x7, gated
+//   behind custom mode). CPU/GPU temps 0x05040000/0x05050000 (CPUT/GPUT,
+//   cap 0x3 on dGPU SKUs); 0x05010000 is CPUS (socket temp) -> skip_ic_temp.
+//   Instant boot 0x03010001/2 (EACS/ETCS, cap 0x7, SWMI 0x0D010200) ->
+//   has_instant_boot. Flip-to-start uses SWMI 0x0D010201 rather than
+//   FBSWIF EFI var, so leave has_flip_to_start unset like model_uacn.
+// - Raw EC fan target reads bogus data (fan1_target read 9600 while fans
+//   were stopped at 0 RPM) -> skip_fan_target.
+// - GameZone WMAA (L20666): 0x2C/0x2D/0x37 with quiet/balanced/performance,
+//   custom (0xFF) and extreme (0xE0); no 0x0D fan unlock.
+// - WMAC (L21437) only handles AMD 0x0E/0x0F; leave power/temp limits to
+//   mainline lenovo-wmi-other (skip_oc_controls + leave_gamezone_wmi_unbound).
+// - Keyboard is USB-HID ITE 048d:c176 (24-zone RGB) -> keyboard NO_ACCESS;
+//   skip_ylogo_light and skip_ioport_light conservatively.
+// - EC0 at \_SB.PCI0.LPC0.EC0 (L6830), ERAX/F9FT/ECB2 @0xFEEC2400..+0x300
+//   (L7122/L6995/L6879), VPC0 at \_SB.PCI0.LPC0.EC0.VPC0 (L9327) with
+//   GBMD/SBMC (BTSM 0x20, QCHO 0x04).
+// - Hardware validated on TPCN29WW: power modes, battery conservation/
+//   rapid charge, CPU/GPU temps, fan RPM and custom fan curve all work.
+static const struct model_config model_tpcn = {
+	.registers = &ec_register_offsets_v0,
+	.check_embedded_controller_id = true,
+	.embedded_controller_id = 0x5508,
+	.memoryio_physical_ec_start = 0xC400,
+	.memoryio_size = 0x300,
+	.has_minifancurve = false,
+	.has_custom_powermode = true,
+	.has_extreme_powermode = true,
+	.access_method_powermode = ACCESS_METHOD_WMI,
+	.access_method_keyboard = ACCESS_METHOD_NO_ACCESS,
+	.access_method_temperature = ACCESS_METHOD_WMI3,
+	.access_method_fanspeed = ACCESS_METHOD_WMI3,
+	.access_method_fancurve = ACCESS_METHOD_WMI3,
+	.access_method_fanfullspeed = ACCESS_METHOD_WMI3,
+	.fanfullspeed_requires_custom_powermode = true,
+	.skip_ic_temp = true,
+	.skip_oc_controls = true,
+	.skip_lockfancontroller = true,
+	.skip_fan_maxspeed = true,
+	.skip_ylogo_light = true,
+	.skip_ioport_light = true,
+	.skip_fan_target = true,
+	.leave_gamezone_wmi_unbound = true,
+	.acpi_check_dev = false,
+	.ramio_physical_start = 0xFEEC2400,
+	.ramio_size = 0x300,
+	.acpi_paths = { [ACPI_PATH_STA] = "\\_SB.PCI0.LPC0.EC0.VPC0._STA",
+			[ACPI_PATH_CFG] = "\\_SB.PCI0.LPC0.EC0.VPC0._CFG",
+			[ACPI_PATH_READ_RAPIDCHARGE] =
+				"\\_SB.PCI0.LPC0.EC0.VPC0.GBMD",
+			[ACPI_PATH_WRITE_RAPIDCHARGE] =
+				"\\_SB.PCI0.LPC0.EC0.VPC0.SBMC" },
+	.has_fancurve_defaults = true,
+	.wmi_fancurve_speed_only = true,
+	.has_fan_unlock = false,
+	.has_fn_lock = false,
+	.has_instant_boot = true,
+};
+
 static const struct dmi_system_id denylist[] = { {} };
 
 static const struct dmi_system_id optimistic_allowlist[] = {
@@ -4135,18 +4182,6 @@ static const struct dmi_system_id optimistic_allowlist[] = {
 			DMI_MATCH(DMI_BIOS_VERSION, "G8CN"),
 		},
 		.driver_data = (void *)&model_g8cn
-	},
-	{
-		// Legion Pro 7 16ARX8H (82WS): fan curve level writes were
-		// validated on LPCN47WW (see model_lpcn_82ws); every other
-		// LPCN BIOS stays on the gated config below.
-		.ident = "82WS-LPCN47WW",
-		.matches = {
-			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
-			DMI_MATCH(DMI_PRODUCT_NAME, "82WS"),
-			DMI_MATCH(DMI_BIOS_VERSION, "LPCN47WW"),
-		},
-		.driver_data = (void *)&model_lpcn_82ws
 	},
 	{
 		// e.g. Legion Pro 5 2023 or R9000P
@@ -4695,6 +4730,17 @@ static const struct dmi_system_id optimistic_allowlist[] = {
 			DMI_MATCH(DMI_BIOS_VERSION, "UACN"),
 		},
 		.driver_data = (void *)&model_uacn
+	},
+	{
+		// Legion 7 16AGP11 / Legion 7a 16" Gen 11 (83Q8), BIOS TPCN;
+		// product-qualified in case TPCN is shared by other chassis.
+		.ident = "TPCN",
+		.matches = {
+			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+			DMI_MATCH(DMI_PRODUCT_NAME, "83Q8"),
+			DMI_MATCH(DMI_BIOS_VERSION, "TPCN"),
+		},
+		.driver_data = (void *)&model_tpcn
 	},
 	{
 		// e.g. Legion 5 16IRX9 / Legion Y7000P IRX9 (83DG)
@@ -6116,8 +6162,6 @@ static ssize_t fancurve_print_seqfile(const struct fancurve *fancurve,
 	return 0;
 }
 
-struct legion_private;
-
 struct light {
 	bool initialized;
 	struct led_classdev led;
@@ -6830,9 +6874,9 @@ wmi_fancurve_speed_unit(const struct model_config *model)
 	       model == &model_macn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_smcn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_uacn	 ? FAN_SPEED_UNIT_LEVEL :
+	       model == &model_tpcn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_m2cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_lpcn	 ? FAN_SPEED_UNIT_LEVEL :
-	       model == &model_lpcn_82ws ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_m0cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_m1cn	 ? FAN_SPEED_UNIT_LEVEL :
 	       model == &model_nrcn	 ? FAN_SPEED_UNIT_LEVEL :
@@ -6844,16 +6888,12 @@ wmi_fancurve_speed_unit(const struct model_config *model)
 }
 
 /* See model_config.fancurve_write_unvalidated. */
-static bool m1cn48ww_fan_table(const struct model_config *conf)
-{
-	return conf == &model_m1cn && dmi_match(DMI_PRODUCT_NAME, "82Y4") &&
-	       dmi_match(DMI_BIOS_VERSION, "M1CN48WW");
-}
-
 static int fancurve_write_allowed(const struct model_config *model)
 {
-	if (!model->fancurve_write_unvalidated || allow_unvalidated_fancurve ||
-	    m1cn48ww_fan_table(model))
+	if (!model->fancurve_write_unvalidated || allow_unvalidated_fancurve)
+		return 0;
+	if (model->fancurve_write_validated &&
+	    dmi_check_system(model->fancurve_write_validated))
 		return 0;
 
 	pr_warn_once(
@@ -7143,14 +7183,14 @@ static int wmi_fancurve_mode(struct legion_private *priv);
 
 /*
  * SFAN firmware that selects the RPM ladder from the payload mode byte and
- * handles extreme mode separately: the payload and RPM calibration both
- * follow the live thermal mode.
+ * drops writes in extreme mode (GZ44 == 7): the mode byte and the RPM
+ * calibration must both follow the live thermal mode.
  */
 static bool wmi_sfan_uses_thermal_mode(const struct model_config *conf)
 {
 	return conf == &model_t2cn || conf == &model_t4cn ||
 	       conf == &model_nscn_83fd || conf == &model_r8cn ||
-	       m1cn48ww_fan_table(conf);
+	       conf == &model_m1cn;
 }
 
 /*
@@ -7313,17 +7353,6 @@ static int wmi_fancurve_mode(struct legion_private *priv)
 	}
 }
 
-static int m1cn48ww_fan_write_allowed(int mode)
-{
-	if (ec_readonly)
-		return -EPERM;
-	if (power_supply_is_system_supplied() <= 0)
-		return -ENOLINK;
-	if (mode != LEGION_WMI_POWERMODE_CUSTOM)
-		return -EOPNOTSUPP;
-	return 0;
-}
-
 static ssize_t wmi_write_fancurve_custom(struct legion_private *priv,
 					 const struct fancurve *fancurve)
 {
@@ -7353,12 +7382,13 @@ static ssize_t wmi_write_fancurve_custom(struct legion_private *priv,
 	err = wmi_fancurve_mode(priv);
 	if (err < 0)
 		return err;
+	if (model->fancurve_requires_custom_powermode &&
+	    err != LEGION_WMI_POWERMODE_CUSTOM)
+		return -EOPNOTSUPP;
+	if (model->fancurve_requires_ac &&
+	    power_supply_is_system_supplied() <= 0)
+		return -ENOLINK;
 	buffer[0] = err;
-	if (m1cn48ww_fan_table(model)) {
-		err = m1cn48ww_fan_write_allowed(buffer[0]);
-		if (err)
-			return err;
-	}
 	for (point = 0; point < MAXFANCURVESIZE; point++)
 		speeds[point] = fancurve->points[point].speed1;
 	if (fancurve->fan_speed_unit == FAN_SPEED_UNIT_LEVEL)
@@ -8529,71 +8559,13 @@ static ssize_t legion_kbd_bl2_brightness_get(struct legion_private *priv)
 //min: 1, max: 2
 #define LIGHT_ID_IOPORT 0x05
 
-static int legion_wmi_light_decode(const struct model_config *conf, u8 light_id,
-				   unsigned int min_value,
-				   unsigned int max_value, const u8 result[2])
-{
-	u8 value;
-
-	if (light_id == LIGHT_ID_YLOGO) {
-		/* Y-Logo: DSDT returns on/off state in byte 0 (LCST).
-		 * EC convention: 1 = ON, 2 = OFF.
-		 * Map to sysfs brightness: 1 or 0.
-		 */
-		return (result[0] == 1) ? 1 : 0;
-	}
-
-	if (light_id == LIGHT_ID_IOPORT && conf &&
-	    conf->ioport_light_uses_state_byte) {
-		/* IO-Port (e.g. M1CN48WW): DSDT returns 1-bit EC0.ICON
-		 * in byte 0 (0 = OFF, 1 = ON) and 0 in byte 1.
-		 */
-		return result[0] ? 1 : 0;
-	}
-
-	value = result[1];
-	if (!(value >= min_value && value <= max_value)) {
-		if (light_id == LIGHT_ID_IOPORT && value == 0)
-			return -ENODEV;
-		pr_info("Error WMI call for reading brightness: expected a value between %u and %u, but got %d\n",
-			min_value, max_value, value);
-		return -ERANGE;
-	}
-
-	return value - min_value;
-}
-
-static void legion_wmi_light_encode(const struct model_config *conf,
-				    u8 light_id, unsigned int min_value,
-				    unsigned int max_value,
-				    unsigned int brightness, u8 out[3])
-{
-	out[0] = light_id;
-	if (light_id == LIGHT_ID_YLOGO) {
-		/* Y-Logo: DSDT checks SCST (byte 1) for on/off.
-		 * EC convention: 1 = ON, 2 = OFF.
-		 */
-		out[1] = brightness ? 1 : 2;
-		out[2] = 0;
-	} else if (light_id == LIGHT_ID_IOPORT && conf &&
-		   conf->ioport_light_uses_state_byte) {
-		/* IO-Port (e.g. M1CN48WW): DSDT writes byte 1 to 1-bit
-		 * EC0.ICON (0 = OFF, 1 = ON) and ignores byte 2.
-		 */
-		out[1] = brightness ? 1 : 0;
-		out[2] = 0;
-	} else {
-		out[1] = 0x01;
-		out[2] = clamp(brightness + min_value, min_value, max_value);
-	}
-}
-
 static int legion_wmi_light_get(struct legion_private *priv, u8 light_id,
 				unsigned int min_value, unsigned int max_value)
 {
 	struct acpi_buffer params;
 	u8 in;
 	u8 result[2];
+	u8 value;
 	int err;
 
 	params.length = 1;
@@ -8607,8 +8579,28 @@ static int legion_wmi_light_get(struct legion_private *priv, u8 light_id,
 		return -EIO;
 	}
 
-	return legion_wmi_light_decode(priv->conf, light_id, min_value,
-				       max_value, result);
+	if (light_id == LIGHT_ID_YLOGO) {
+		/* Y-Logo: DSDT returns on/off state in byte 0 (LCST).
+		 * EC convention: 1 = ON, 2 = OFF.
+		 * Map to sysfs brightness: 1 or 0.
+		 */
+		return (result[0] == 1) ? 1 : 0;
+	}
+
+	if (light_id == LIGHT_ID_IOPORT &&
+	    priv->conf->ioport_light_uses_state_byte)
+		return result[0] ? 1 : 0;
+
+	value = result[1];
+	if (!(value >= min_value && value <= max_value)) {
+		if (light_id == LIGHT_ID_IOPORT && value == 0)
+			return -ENODEV;
+		pr_info("Error WMI call for reading brightness: expected a value between %u and %u, but got %d\n",
+			min_value, max_value, value);
+		return -ERANGE;
+	}
+
+	return value - min_value;
 }
 
 static int legion_wmi_light_set(struct legion_private *priv, u8 light_id,
@@ -8622,8 +8614,22 @@ static int legion_wmi_light_set(struct legion_private *priv, u8 light_id,
 
 	buffer.length = 3;
 	buffer.pointer = &in_buffer_param[0];
-	legion_wmi_light_encode(priv->conf, light_id, min_value, max_value,
-				brightness, in_buffer_param);
+	in_buffer_param[0] = light_id;
+	if (light_id == LIGHT_ID_YLOGO) {
+		/* Y-Logo: DSDT checks SCST (byte 1) for on/off.
+		 * EC convention: 1 = ON, 2 = OFF.
+		 */
+		in_buffer_param[1] = brightness ? 1 : 2;
+		in_buffer_param[2] = 0;
+	} else if (light_id == LIGHT_ID_IOPORT &&
+		   priv->conf->ioport_light_uses_state_byte) {
+		in_buffer_param[1] = brightness ? 1 : 0;
+		in_buffer_param[2] = 0;
+	} else {
+		in_buffer_param[1] = 0x01;
+		in_buffer_param[2] =
+			clamp(brightness + min_value, min_value, max_value);
+	}
 
 	err = wmi_exec_int(LEGION_WMI_KBBACKLIGHT_GUID, 0,
 			   WMI_METHOD_ID_KBBACKLIGHTSET, &buffer, &result);
@@ -10678,41 +10684,8 @@ static ssize_t fancurve_speed_unit_show(struct device *dev,
 
 static DEVICE_ATTR_RO(fancurve_speed_unit);
 
-static ssize_t fancurve_write_status_show(struct device *dev,
-					  struct device_attribute *attr,
-					  char *buf)
-{
-	struct legion_private *priv = dev_get_drvdata(dev);
-	int mode, err;
-
-	if (!m1cn48ww_fan_table(priv->conf))
-		return sysfs_emit(buf, "unsupported\n");
-
-	mutex_lock(&priv->fancurve_mutex);
-	err = read_fan_control_mode(priv, &mode);
-	mutex_unlock(&priv->fancurve_mutex);
-	if (err)
-		return err;
-
-	switch (m1cn48ww_fan_write_allowed(mode)) {
-	case -EPERM:
-		return sysfs_emit(buf, "read-only\n");
-	case -ENOLINK:
-		return sysfs_emit(buf, "requires-ac\n");
-	case -EOPNOTSUPP:
-		return sysfs_emit(buf, "requires-custom\n");
-	case 0:
-		return sysfs_emit(buf, "supported\n");
-	default:
-		return -EIO;
-	}
-}
-
-static DEVICE_ATTR_RO(fancurve_write_status);
-
 static struct attribute *legion_sysfs_attributes[] = {
 	&dev_attr_fancurve_speed_unit.attr,
-	&dev_attr_fancurve_write_status.attr,
 	&dev_attr_fan1_level_rpm_table.attr,
 	&dev_attr_fan2_level_rpm_table.attr,
 	&dev_attr_cpu_longterm_powerlimit_defaults.attr,
@@ -10813,20 +10786,6 @@ static bool legion_attribute_uses_wmi3_powerlimits(const struct attribute *attr)
 	       attr == &dev_attr_gpu_power_target_offset.attr;
 }
 
-static bool legion_oc_toggle_hidden(const struct model_config *conf,
-				    bool is_cpu_oc, bool is_gpu_oc,
-				    int support_query_err,
-				    unsigned long supported)
-{
-	if (!is_cpu_oc && !is_gpu_oc)
-		return false;
-	if (conf->skip_oc_toggles)
-		return true;
-	if (!support_query_err && supported == 0)
-		return true;
-	return false;
-}
-
 static umode_t legion_sysfs_is_visible(struct kobject *kobj,
 				       struct attribute *attr, int idx)
 {
@@ -10857,27 +10816,6 @@ static umode_t legion_sysfs_is_visible(struct kobject *kobj,
 					WMI_METHOD_ID_ISSUPPORTOD,
 					&supported) &&
 		    supported == 0)
-			return 0;
-	}
-	if (attr == &dev_attr_cpu_oc.attr || attr == &dev_attr_gpu_oc.attr) {
-		bool is_cpu = attr == &dev_attr_cpu_oc.attr;
-		unsigned long supported = 0;
-		int err = -ENODEV;
-
-		/*
-		 * Hide legacy OC toggles when a model flags WMAC/WMAD OC
-		 * methods as stubs or when GameZone explicitly reports OC
-		 * unsupported; keep them when the query fails on unflagged
-		 * models.
-		 */
-		if (!priv->conf->skip_oc_toggles)
-			err = wmi_exec_noarg_int(
-				LEGION_WMI_GAMEZONE_GUID, 0,
-				is_cpu ? WMI_METHOD_ID_ISSUPPORTCPUOC :
-					 WMI_METHOD_ID_ISSUPPORTGPUOC,
-				&supported);
-		if (legion_oc_toggle_hidden(priv->conf, is_cpu, !is_cpu, err,
-					    supported))
 			return 0;
 	}
 	if (attr == &dev_attr_fn_lock.attr)
@@ -10943,6 +10881,10 @@ static umode_t legion_sysfs_is_visible(struct kobject *kobj,
 	     attr == &dev_attr_gpu_default_ppab_ctrgp_powerlimit.attr ||
 	     attr == &dev_attr_gpu_temperature_limit.attr ||
 	     attr == &dev_attr_gpu_boost_clock.attr))
+		return 0;
+
+	if (priv->conf->skip_oc_toggles &&
+	    (attr == &dev_attr_cpu_oc.attr || attr == &dev_attr_gpu_oc.attr))
 		return 0;
 
 	if (priv->conf->skip_unusable_oc_attrs &&
@@ -11677,23 +11619,18 @@ static ssize_t fan_max_show(struct device *dev,
 	 * the row's current_fan_max_speed is the fan's real maximum.
 	 */
 	ladder = channel == 1 ? &priv->fantable_fan2 : &priv->fantable_fan1;
-	if (priv->conf->use_firmware_fan_max ||
-	    (priv->conf->has_fancurve_defaults &&
-	     priv->conf->access_method_fancurve == ACCESS_METHOD_WMI3)) {
-		int err;
-
+	if (priv->conf->has_fancurve_defaults &&
+	    priv->conf->access_method_fancurve == ACCESS_METHOD_WMI3) {
 		mutex_lock(&priv->fancurve_mutex);
-		err = fantable_ensure(priv);
-		if (!err && (channel == 1 ? priv->fantable_fan2_valid :
-					    priv->fantable_fan1_valid)) {
+		if (!fantable_ensure(priv) &&
+		    (channel == 1 ? priv->fantable_fan2_valid :
+				    priv->fantable_fan1_valid)) {
 			int max_rpm = ladder->max_rpm;
 
 			mutex_unlock(&priv->fancurve_mutex);
 			return sysfs_emit(buf, "%d\n", max_rpm);
 		}
 		mutex_unlock(&priv->fancurve_mutex);
-		if (priv->conf->use_firmware_fan_max)
-			return err ? err : -ENODATA;
 	}
 
 	if (priv && priv->conf->fan_max_rpm)
@@ -12387,8 +12324,7 @@ static umode_t legion_hwmon_fancurve_is_visible(struct kobject *kobj,
 	if (priv->conf->wmi_fancurve_speed_only &&
 	    (attr == &sensor_dev_attr_minifancurve.dev_attr.attr ||
 	     attr == &sensor_dev_attr_fancurve_defaults_powermode.dev_attr.attr ||
-	     (attr == &sensor_dev_attr_fan2_max.dev_attr.attr &&
-	      !priv->conf->use_firmware_fan_max)))
+	     attr == &sensor_dev_attr_fan2_max.dev_attr.attr))
 		return 0;
 	if (container_of(attr, struct device_attribute, attr)->show ==
 	    autopoint_show) {
@@ -12706,7 +12642,6 @@ static int legion_ec_ylogo_init(struct legion_private *priv)
 		return brightness;
 	}
 
-	light_ins->priv = priv;
 	light_ins->led.name = "platform::ylogo";
 	light_ins->led.max_brightness = 2;
 	light_ins->led.brightness_get = legion_ec_ylogo_cdev_brightness_get;
@@ -13096,10 +13031,12 @@ static int legion_add(struct platform_device *pdev)
 
 	if (!priv->conf->skip_ioport_light) {
 		pr_info("Init IO-Port LED driver\n");
-		err = legion_light_init(
-			priv, &priv->iport_light, LIGHT_ID_IOPORT, 0,
-			priv->conf->ioport_light_uses_state_byte ? 1 : 2,
-			"platform::ioport");
+		err = legion_light_init(priv, &priv->iport_light,
+					LIGHT_ID_IOPORT, 0,
+					priv->conf->ioport_light_uses_state_byte ?
+						1 :
+						2,
+					"platform::ioport");
 		if (err && err != -ENODEV) {
 			dev_info(
 				&pdev->dev,

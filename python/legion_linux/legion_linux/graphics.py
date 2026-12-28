@@ -331,11 +331,7 @@ class GraphicsMode:
             wait_for_idle = False
             if settle_after_resync:
                 settle_after_resync = False
-                for _ in range(5):
-                    if not functions:
-                        break
-                    time.sleep(1)
-                    functions = self._nvidia_functions()
+                functions = self._wait_for_resync_settle(functions)
             if not functions:
                 if select:
                     raise RuntimeError("NVIDIA must be present to select iGPU-only from hybrid mode.")
@@ -360,19 +356,30 @@ class GraphicsMode:
             # PG00._OFF skips cutting power and DGHP(0) only sets DGBS=1.
             # One D3cold -> D0 -> D3cold cycle runs PG00._ON (syncing M239=1)
             # and PG00._OFF (cutting rail power and firing the deferred eject).
-            if not live_nodes and not power_resynced:
-                functions = self._nvidia_functions()
-                if len(functions) == 2 and all((device / "driver").is_symlink() for device in functions):
-                    try:
-                        gpu, _ = self._check_attached(functions)
-                        if self._asleep(gpu) and self._resync_power(gpu):
-                            power_resynced = True
-                            wait_for_idle = True
-                            settle_after_resync = True
-                    except FileNotFoundError:
-                        pass
+            if not live_nodes and not power_resynced and self._try_power_resync():
+                power_resynced = True
+                wait_for_idle = True
+                settle_after_resync = True
         if self._nvidia_functions():
             raise RuntimeError("The firmware request did not disconnect NVIDIA.")
+
+    def _wait_for_resync_settle(self, functions):
+        for _ in range(5):
+            if not functions:
+                break
+            time.sleep(1)
+            functions = self._nvidia_functions()
+        return functions
+
+    def _try_power_resync(self):
+        functions = self._nvidia_functions()
+        if len(functions) != 2 or not all((device / "driver").is_symlink() for device in functions):
+            return False
+        try:
+            gpu, _ = self._check_attached(functions)
+            return self._asleep(gpu) and self._resync_power(gpu)
+        except FileNotFoundError:
+            return False
 
     @staticmethod
     def _drm_nodes(gpu):
